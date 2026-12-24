@@ -38,7 +38,7 @@ static FILE* build_filtered_maps() {
     char line[512];
     const char* blacklist[] = {
         // Third-party hook/root frameworks
-        "lsposed", "xposed", "riru", "zygisk", "edxposed",
+        "lspatch", "lsposed", "xposed", "riru", "zygisk", "edxposed", "lsplant", "vector", "pine", "fpa",
         "frida", "substrate", "libDalvikLoader", "libAndroidCydia",
         "magisk", "ksu", "kernelsu", "supersu", "superuser",
         // OUR OWN injection footprint - previously leaked in the "filtered" maps,
@@ -103,7 +103,7 @@ static int fake_access(const char* pathname, int mode) {
     if (pathname) {
         const char* hidden[] = {
             "/data/local/tmp/frida", "re.frida.server", "/system/xposed",
-            "/data/adb/lsposed", "/data/adb/modules/lsposed", "/data/adb/magisk", nullptr
+            "/data/adb/lsposed", "/data/adb/modules/lsposed", "/data/adb/magisk", "lspatch", "vector-manager", "lsplant", nullptr
         };
         for (int i = 0; hidden[i]; i++) {
             if (strstr(pathname, hidden[i])) {
