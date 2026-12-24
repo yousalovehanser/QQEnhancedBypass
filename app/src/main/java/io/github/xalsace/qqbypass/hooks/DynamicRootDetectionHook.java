@@ -175,6 +175,8 @@ public class DynamicRootDetectionHook {
         return lower.contains("magisk") || lower.contains("supersu")
             || lower.contains("superuser") || lower.contains("ksu")
             || lower.contains("xposed") || lower.contains("lsposed")
+            || lower.contains("lspatch") || lower.contains("lsplant")
+            || lower.contains("vector") || lower.contains("pine") || lower.contains("fpa")
             || lower.contains("/data/adb");
     }
 
@@ -185,6 +187,8 @@ public class DynamicRootDetectionHook {
         return lower.contains("magisk") || lower.contains("supersu")
             || lower.contains("superuser") || lower.contains("xposed")
             || lower.contains("lsposed") || lower.contains("edxposed")
+            || lower.contains("lspatch") || lower.contains("lsplant")
+            || lower.contains("vector") || lower.contains("pine") || lower.contains("fpa")
             || lower.contains("kernelsu");
     }
 }
