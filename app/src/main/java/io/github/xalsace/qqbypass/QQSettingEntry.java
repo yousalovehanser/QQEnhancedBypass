@@ -19,126 +19,704 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindClass;
-import org.luckypray.dexkit.query.matchers.ClassMatcher;
-import org.luckypray.dexkit.result.ClassData;
-
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
-import java.util.IdentityHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import io.github.xalsace.qqbypass.detector.DexKitDetector;
 
 /**
- * Injects an entry into QQ settings (same approach as QFun's QQSettingInject)
- * that opens a local status dialog, so module/native/DexKit loading can be
- * checked directly on the phone without adb logcat.
+ * QQ settings entry, ported from our own WeChatTablet module
+ * (top.hookvip.wxtablet.entry.QQSettingProviderEntry / QQSettingsEntry).
+ *
+ * It injects a real settings group through the concrete
+ * SettingConfigProvider implementation (discovered by constructor and
+ * ClassLoader.loadClass hooks, without depending on DexKit's native library),
+ * and keeps the floating entry only as a fallback when list injection failed.
  */
 public final class QQSettingEntry {
     private static final String GROUP_TITLE = "QQ增强";
     private static final String ITEM_TITLE = "模块状态";
     private static final int ITEM_ORDER = 10;
-    private static final Set<Object> INJECTED_LISTS =
-            Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()));
+    private static final String OVERLAY_TAG = "qeb_status_entry";
 
-    private static boolean installed;
-    private static boolean activityHooked;
+    private static final AtomicBoolean providerInstalled = new AtomicBoolean(false);
+    private static final AtomicBoolean overlayInstalled = new AtomicBoolean(false);
+    private static final Set<Method> HOOKED_METHODS =
+            Collections.synchronizedSet(new HashSet<Method>());
+
+    private static volatile boolean injectedOk = false;
 
     private QQSettingEntry() {}
 
+    // ------------------------------------------------------------------ install
+
     /**
-     * Independent fallback that does not depend on DexKit/QQ hidden settings
-     * classes: when a QQ settings Activity resumes, add a small fixed entry
-     * button on top of the settings page. This keeps the status entry usable
-     * in LSPatch Integrated hosts even if DexKit's native library or the
-     * obfuscated SettingConfigProvider differs in a QQ build.
+     * Install the real settings-list injection hook. Safe to call as soon as
+     * handleLoadPackage runs; no Context is needed here.
+     */
+    public static void install(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (!providerInstalled.compareAndSet(false, true)) return;
+        final ClassLoader loader = lpparam.classLoader;
+
+        int bound = 0;
+        // 1) Old QQ versions expose these concrete provider names directly.
+        String[] known = {
+                "com.tencent.mobileqq.setting.main.NewSettingConfigProvider",
+                "com.tencent.mobileqq.setting.main.MainSettingConfigProvider"
+        };
+        for (String name : known) {
+            try {
+                Class<?> cls = Class.forName(name, false, loader);
+                bound += hookProviderClass(cls, loader);
+            } catch (Throwable ignored) {}
+        }
+
+        // 2) QQ 9.x obfuscates the concrete provider. Hook the abstract base
+        //    constructor and ClassLoader.loadClass to discover every concrete
+        //    subclass as soon as it is loaded/constructed.
+        final Class<?> base;
+        try {
+            base = Class.forName(
+                    "com.tencent.mobileqq.setting.processor.SettingConfigProvider",
+                    false, loader);
+        } catch (Throwable t) {
+            ModuleStatus.setEntryStatus("未找到设置基类",
+                    "SettingConfigProvider: " + t.getClass().getSimpleName());
+            XposedEntry.log("QQSettingEntry: base SettingConfigProvider not found: " + t);
+            return;
+        }
+
+        try {
+            XposedBridge.hookAllConstructors(base, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.thisObject == null) return;
+                    try {
+                        hookProviderClass(param.thisObject.getClass(), loader);
+                    } catch (Throwable t) {
+                        XposedEntry.log("QQSettingEntry: hook constructed provider failed: " + t);
+                    }
+                }
+            });
+            XposedEntry.log("QQSettingEntry: base constructor hook installed");
+        } catch (Throwable t) {
+            XposedEntry.log("QQSettingEntry: base constructor hook failed: " + t);
+        }
+
+        try {
+            XposedBridge.hookAllMethods(ClassLoader.class, "loadClass", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Object arg0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
+                        if (!(arg0 instanceof String)) return;
+                        String name = (String) arg0;
+                        if (!name.toLowerCase().contains("setting")) return;
+                        Object result = param.getResult();
+                        if (!(result instanceof Class)) return;
+                        Class<?> cls = (Class<?>) result;
+                        if (cls == base) return;
+                        if (base.isAssignableFrom(cls)) hookProviderClass(cls, loader);
+                    } catch (Throwable t) {
+                        XposedEntry.log("QQSettingEntry: loadClass discovery failed: " + t);
+                    }
+                }
+            });
+            XposedEntry.log("QQSettingEntry: classloader discovery hook installed");
+        } catch (Throwable t) {
+            XposedEntry.log("QQSettingEntry: classloader hook failed: " + t);
+        }
+
+        if (bound > 0) {
+            ModuleStatus.setEntryStatus("已挂载", "原生设置入口（" + bound + " 个方法）");
+        } else {
+            ModuleStatus.setEntryStatus("已挂载", "等待 QQ 加载设置提供者");
+        }
+        XposedEntry.log("QQSettingEntry: provider hook bound=" + bound + " (dynamic discovery armed)");
+    }
+
+    /** Kept for callers compiled against the older signature. */
+    public static void install(XC_LoadPackage.LoadPackageParam lpparam, Context context) {
+        install(lpparam);
+    }
+
+    /**
+     * Floating fallback, same idea as WeChatTablet's QQSettingsEntry: only
+     * attach it when the native provider injection has not succeeded.
      */
     public static void installActivityFallback(XC_LoadPackage.LoadPackageParam lpparam) {
-        synchronized (QQSettingEntry.class) {
-            if (activityHooked) return;
-            activityHooked = true;
-        }
+        if (!overlayInstalled.compareAndSet(false, true)) return;
         try {
-            de.robv.android.xposed.XposedHelpers.findAndHookMethod(
-                    "android.app.Instrumentation", lpparam.classLoader,
-                    "callActivityOnResume", Activity.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                if (param.args == null || param.args.length == 0) return;
-                                handleResumedActivity(param.args[0]);
-                            } catch (Throwable t) {
-                                XposedEntry.log("QQSettingEntry: fallback resume error: " + t);
-                            }
-                        }
-                    });
-            try {
-                XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            handleResumedActivity(param.thisObject);
-                        } catch (Throwable t) {
-                            XposedEntry.log("QQSettingEntry: fallback onResume error: " + t);
-                        }
+            XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        handleResumedActivity(param.thisObject);
+                    } catch (Throwable t) {
+                        XposedEntry.log("QQSettingEntry: fallback onResume error: " + t);
                     }
-                });
+                }
+            });
+            try {
+                XposedHelpers.findAndHookMethod(
+                        "android.app.Instrumentation", lpparam.classLoader,
+                        "callActivityOnResume", Activity.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                try {
+                                    if (param.args == null || param.args.length == 0) return;
+                                    handleResumedActivity(param.args[0]);
+                                } catch (Throwable t) {
+                                    XposedEntry.log("QQSettingEntry: fallback resume error: " + t);
+                                }
+                            }
+                        });
             } catch (Throwable t) {
-                XposedEntry.log("QQSettingEntry: hook Activity.onResume failed: " + t);
+                XposedEntry.log("QQSettingEntry: hook Instrumentation failed: " + t);
             }
-            ModuleStatus.setEntryStatus("已挂载", "设置页悬浮入口已启用（打开 QQ 设置可见）");
             XposedEntry.log("QQSettingEntry: activity fallback hooked");
         } catch (Throwable t) {
-            ModuleStatus.setEntryStatus("悬浮入口失败",
-                    t.getClass().getSimpleName() + ": " + t.getMessage());
             XposedEntry.logError("QQSettingEntry activity fallback failed", t);
         }
     }
 
+    // ------------------------------------------------------------------ provider hook
+
+    private static int hookProviderClass(Class<?> cls, ClassLoader loader) {
+        if (cls == null || cls.isInterface()) return 0;
+        int count = 0;
+        for (Method method : cls.getMethods()) {
+            if (!List.class.isAssignableFrom(method.getReturnType())) continue;
+            if (!acceptsContext(method)) continue;
+            if (Modifier.isAbstract(method.getModifiers())) continue;
+            if (!HOOKED_METHODS.add(method)) continue;
+            try {
+                method.setAccessible(true);
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            inject(param, loader);
+                        } catch (Throwable t) {
+                            ModuleStatus.setEntryStatus("注入失败",
+                                    t.getClass().getSimpleName() + ": " + t.getMessage());
+                            XposedEntry.logError("QQSettingEntry inject failed", t);
+                        }
+                    }
+                });
+                count++;
+                XposedEntry.log("QQSettingEntry: hooked concrete "
+                        + method.getDeclaringClass().getSimpleName() + "."
+                        + method.getName() + " -> List");
+            } catch (Throwable t) {
+                XposedEntry.log("QQSettingEntry: hook " + cls.getSimpleName() + "."
+                        + method.getName() + " failed: " + t);
+            }
+        }
+        if (count > 0) {
+            XposedEntry.log("QQSettingEntry: provider " + cls.getName()
+                    + " hooked " + count + " method(s)");
+        }
+        return count;
+    }
+
+    /** Supports (Context) and newer versions' (Context, boolean/int). */
+    private static boolean acceptsContext(Method method) {
+        Class<?>[] params = method.getParameterTypes();
+        if (params.length == 0 || params.length > 2) return false;
+        if (!Context.class.isAssignableFrom(params[0])) return false;
+        if (params.length == 2) {
+            Class<?> second = params[1];
+            if (second != boolean.class && second != int.class) return false;
+        }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void inject(XC_MethodHook.MethodHookParam param, ClassLoader loader) {
+        Object arg0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
+        if (!(arg0 instanceof Context)) return;
+        Context context = (Context) arg0;
+
+        Object result = param.getResult();
+        if (!(result instanceof List)) return;
+        List<?> original = (List<?>) result;
+        if (original.isEmpty()) return;
+        List<Object> groups = (List<Object>) original;
+
+        if (alreadyInjected(groups)) {
+            injectedOk = true;
+            return;
+        }
+
+        Object item = buildItem(groups, context, loader);
+        if (item == null) {
+            ModuleStatus.setEntryStatus("未注入", "未从设置列表找到可用条目类");
+            XposedEntry.log("QQSettingEntry: no usable item class, floating fallback stays available");
+            return;
+        }
+        Object group = buildGroup(groups, item);
+        if (group == null) {
+            ModuleStatus.setEntryStatus("未注入", "未构造出设置分组");
+            XposedEntry.log("QQSettingEntry: no usable group class, floating fallback stays available");
+            return;
+        }
+
+        List<Object> out = new ArrayList<Object>(groups);
+        out.add(out.size() > 1 ? 1 : out.size(), group);
+        param.setResult(out);
+        injectedOk = true;
+        ModuleStatus.setEntryStatus("已注入", "QQ设置 -> QQ增强 -> 模块状态");
+        XposedEntry.log("QQSettingEntry: settings entry injected, groups "
+                + groups.size() + " -> " + out.size());
+    }
+
+    private static boolean alreadyInjected(List<Object> groups) {
+        for (Object group : groups) {
+            List<Object> children = childrenOf(group);
+            if (children == null) continue;
+            for (Object child : children) {
+                if (stringFields(child).contains(ITEM_TITLE)) return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ construct entries
+
+    private static Object buildItem(List<Object> groups, Context context, ClassLoader loader) {
+        List<Object> samples = new ArrayList<Object>();
+        Set<Class<?>> seenClasses = new HashSet<Class<?>>();
+        for (Object group : groups) {
+            List<Object> children = childrenOf(group);
+            if (children == null) continue;
+            for (Object child : children) {
+                if (child == null || child instanceof CharSequence || child instanceof Number) continue;
+                if (seenClasses.add(child.getClass())) samples.add(child);
+                if (samples.size() >= 8) break;
+            }
+            if (samples.size() >= 8) break;
+        }
+        if (samples.isEmpty()) {
+            XposedEntry.log("QQSettingEntry: no sample child found, groupClasses="
+                    + groupClassNames(groups));
+            return null;
+        }
+
+        Object proxy = clickProxy(loader, context);
+        for (Object sample : samples) {
+            Class<?> cls = sample.getClass();
+            int icon = iconRes(context, sample);
+            Object item = instantiate(cls, context, ITEM_ORDER, ITEM_TITLE, icon, proxy, null);
+            if (item == null) {
+                XposedEntry.log("QQSettingEntry: construct item " + cls.getSimpleName()
+                        + " failed, ctors=" + ctorSummary(cls));
+                continue;
+            }
+            Method setter = findClickSetter(cls);
+            if (setter == null) {
+                XposedEntry.log("QQSettingEntry: " + cls.getSimpleName()
+                        + " no Function0 setter");
+                continue;
+            }
+            try {
+                setter.setAccessible(true);
+                setter.invoke(item, proxy);
+            } catch (Throwable t) {
+                XposedEntry.log("QQSettingEntry: set click on " + cls.getSimpleName()
+                        + " failed: " + t);
+                continue;
+            }
+            XposedEntry.log("QQSettingEntry: item built from " + cls.getSimpleName()
+                    + ", clickSetter=" + setter.getName());
+            return item;
+        }
+        return null;
+    }
+
+    private static Object buildGroup(List<Object> groups, Object item) {
+        Class<?> groupCls = null;
+        for (Object group : groups) {
+            if (group != null && childrenOf(group) != null) {
+                groupCls = group.getClass();
+                break;
+            }
+        }
+        if (groupCls == null) {
+            for (Object group : groups) {
+                if (group != null) {
+                    groupCls = group.getClass();
+                    break;
+                }
+            }
+        }
+        if (groupCls == null) return null;
+        List<Object> children = new ArrayList<Object>();
+        children.add(item);
+        Object group = instantiate(groupCls, null, 0, GROUP_TITLE, 0, null, children);
+        if (group == null) {
+            XposedEntry.log("QQSettingEntry: construct group " + groupCls.getSimpleName()
+                    + " failed, ctors=" + ctorSummary(groupCls));
+            return null;
+        }
+        XposedEntry.log("QQSettingEntry: group built from " + groupCls.getSimpleName());
+        return group;
+    }
+
+    /**
+     * Fill constructor parameters by type rather than fixed order:
+     * Context -> context, first String -> title, first int -> order, second -> icon,
+     * boolean -> false, Function0 -> click proxy, List/Collection -> list.
+     */
+    private static Object instantiate(Class<?> cls, Context context, int order, String title,
+                                      int icon, Object proxy, List<Object> list) {
+        Constructor<?>[] ctors = cls.getDeclaredConstructors();
+        // sort by parameter count ascending without relying on Java 8 stream APIs
+        java.util.Arrays.sort(ctors, new java.util.Comparator<Constructor<?>>() {
+            @Override
+            public int compare(Constructor<?> a, Constructor<?> b) {
+                return Integer.compare(a.getParameterCount(), b.getParameterCount());
+            }
+        });
+        for (Constructor<?> ctor : ctors) {
+            if (ctor.isSynthetic()) continue;
+            Class<?>[] types = ctor.getParameterTypes();
+            Object[] args = new Object[types.length];
+            int strIdx = 0;
+            int intIdx = 0;
+            for (int i = 0; i < types.length; i++) {
+                Class<?> t = types[i];
+                if (context != null && Context.class.isAssignableFrom(t)) {
+                    args[i] = context;
+                } else if (t == String.class || t == CharSequence.class) {
+                    args[i] = strIdx == 0 ? title : "";
+                    strIdx++;
+                } else if (t == int.class || t == Integer.class) {
+                    args[i] = intIdx == 0 ? order : icon;
+                    intIdx++;
+                } else if (t == boolean.class || t == Boolean.class) {
+                    args[i] = false;
+                } else if (proxy != null && "kotlin.jvm.functions.Function0".equals(t.getName())) {
+                    args[i] = proxy;
+                } else if (list != null && (List.class.isAssignableFrom(t)
+                        || Collection.class.isAssignableFrom(t))) {
+                    args[i] = list;
+                } else if (t == long.class || t == Long.class) {
+                    args[i] = 0L;
+                } else if (t == short.class || t == Short.class) {
+                    args[i] = (short) 0;
+                } else if (t == byte.class || t == Byte.class) {
+                    args[i] = (byte) 0;
+                } else if (t == float.class || t == Float.class) {
+                    args[i] = 0f;
+                } else if (t == double.class || t == Double.class) {
+                    args[i] = 0.0;
+                } else if (t == char.class || t == Character.class) {
+                    args[i] = '\u0000';
+                } else {
+                    args[i] = null;
+                }
+            }
+            try {
+                ctor.setAccessible(true);
+                Object obj = ctor.newInstance(args);
+                if (obj != null) return obj;
+            } catch (Throwable t) {
+                Throwable cause = t instanceof InvocationTargetException && t.getCause() != null
+                        ? t.getCause() : t;
+                XposedEntry.log("QQSettingEntry: " + cls.getSimpleName() + " ctor("
+                        + sig(ctor) + ") failed: " + cause);
+            }
+        }
+        return null;
+    }
+
+    private static String sig(Executable m) {
+        StringBuilder sb = new StringBuilder();
+        Class<?>[] params = m.getParameterTypes();
+        for (int i = 0; i < params.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(params[i].getSimpleName());
+        }
+        if (m instanceof Method) {
+            sb.append(" -> ").append(((Method) m).getReturnType().getSimpleName());
+        }
+        return sb.toString();
+    }
+
+    private static List<String> ctorSummary(Class<?> cls) {
+        List<String> out = new ArrayList<String>();
+        for (Constructor<?> c : cls.getDeclaredConstructors()) {
+            out.add(sig(c));
+        }
+        return out;
+    }
+
+    private static List<String> groupClassNames(List<Object> groups) {
+        List<String> out = new ArrayList<String>();
+        for (Object g : groups) {
+            if (g != null) out.add(g.getClass().getName());
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ click proxy
+
+    private static Method findClickSetter(Class<?> cls) {
+        List<Method> cands = new ArrayList<Method>();
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() != 1) continue;
+                Class<?> p = m.getParameterTypes()[0];
+                if (!p.isInterface()) continue;
+                String n = p.getName();
+                if ("kotlin.jvm.functions.Function0".equals(n)
+                        || "kotlin.jvm.functions.Function1".equals(n)
+                        || n.endsWith("OnClickListener")) {
+                    m.setAccessible(true);
+                    cands.add(m);
+                }
+            }
+        }
+        if (cands.isEmpty()) return null;
+        for (Method m : cands) {
+            if (m.getName().toLowerCase().contains("click")) return m;
+        }
+        return cands.get(0);
+    }
+
+    private static Object clickProxy(ClassLoader loader, final Context context) {
+        List<Class<?>> ifaces = new ArrayList<Class<?>>();
+        try {
+            ifaces.add(Class.forName("kotlin.jvm.functions.Function0", false, loader));
+        } catch (Throwable ignored) {}
+        ifaces.add(View.OnClickListener.class);
+        final Object unit = kotlinUnit(context);
+        return Proxy.newProxyInstance(loader, ifaces.toArray(new Class<?>[0]),
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, Method method, Object[] args) {
+                        String name = method.getName();
+                        if ("invoke".equals(name) || "onClick".equals(name)) {
+                            XposedEntry.log("QQSettingEntry: settings entry clicked -> show status");
+                            showStatusDialog(context);
+                            return unit;
+                        }
+                        if ("toString".equals(name)) return "QQEnhancedBypassEntry";
+                        if ("hashCode".equals(name)) return System.identityHashCode(proxy);
+                        if ("equals".equals(name)) {
+                            return args != null && args.length > 0 && proxy == args[0];
+                        }
+                        return unit;
+                    }
+                });
+    }
+
+    private static Object kotlinUnit(Context context) {
+        try {
+            ClassLoader loader = context.getClassLoader();
+            if (loader == null) loader = QQSettingEntry.class.getClassLoader();
+            Class<?> unitClass = Class.forName("kotlin.Unit", false, loader);
+            return unitClass.getField("INSTANCE").get(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------ reflection helpers
+
+    private static List<Object> childrenOf(Object item) {
+        if (item == null) return null;
+        if (item instanceof Collection || item.getClass().isArray()) return null;
+        for (Class<?> c = item.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field field : c.getDeclaredFields()) {
+                Object value;
+                try {
+                    field.setAccessible(true);
+                    value = field.get(item);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (value == null) continue;
+                if (value instanceof List) {
+                    List<?> l = (List<?>) value;
+                    if (l.isEmpty()) continue;
+                    List<Object> out = new ArrayList<Object>();
+                    for (Object o : l) out.add(o);
+                    return out;
+                }
+                if (value instanceof Collection) {
+                    Collection<?> col = (Collection<?>) value;
+                    if (col.isEmpty()) continue;
+                    List<Object> out = new ArrayList<Object>();
+                    for (Object o : col) out.add(o);
+                    return out;
+                }
+                if (value.getClass().isArray()) {
+                    int n = Array.getLength(value);
+                    if (n == 0) continue;
+                    List<Object> out = new ArrayList<Object>();
+                    for (int i = 0; i < n; i++) out.add(Array.get(value, i));
+                    return out;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<String> stringFields(Object item) {
+        List<String> out = new ArrayList<String>();
+        if (item == null) return out;
+        for (Class<?> c = item.getClass(); c != null; c = c.getSuperclass()) {
+            for (Field field : c.getDeclaredFields()) {
+                if (field.getType() != String.class) continue;
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(item);
+                    if (value instanceof String) out.add((String) value);
+                } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static List<Integer> intFields(Object item) {
+        List<Integer> out = new ArrayList<Integer>();
+        if (item == null) return out;
+        for (Class<?> c = item.getClass(); c != null; c = c.getSuperclass()) {
+            for (Field field : c.getDeclaredFields()) {
+                if (field.getType() != int.class) continue;
+                try {
+                    field.setAccessible(true);
+                    out.add(field.getInt(item));
+                } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static int iconRes(Context context, Object sample) {
+        for (int value : intFields(sample)) {
+            if (value <= 0) continue;
+            try {
+                if ("drawable".equals(context.getResources().getResourceTypeName(value))) {
+                    return value;
+                }
+            } catch (Throwable ignored) {}
+        }
+        String[] names = {"qui_delete_light_selector", "qui_settings", "setting"};
+        for (String name : names) {
+            try {
+                int id = context.getResources().getIdentifier(
+                        name, "drawable", "com.tencent.mobileqq");
+                if (id != 0) return id;
+            } catch (Throwable ignored) {}
+        }
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ floating fallback
+
     private static void handleResumedActivity(Object obj) {
         if (!(obj instanceof Activity)) return;
         Activity activity = (Activity) obj;
-        String cls = activity.getClass().getName();
-        if (!cls.startsWith("com.tencent.mobileqq")) return;
-        String lower = cls.toLowerCase();
-        if (!lower.contains("setting") && !lower.contains("preference")) return;
-        addOverlayEntry(activity);
+        if (!"com.tencent.mobileqq".equals(activity.getPackageName())) return;
+        if (!looksLikeSettings(activity)) return;
+        final Activity act = activity;
+        final View decorView = activity.getWindow() != null
+                ? activity.getWindow().getDecorView() : null;
+        if (decorView instanceof ViewGroup) {
+            decorView.post(new Runnable() {
+                @Override
+                public void run() {
+                    attachOverlay(act, (ViewGroup) decorView);
+                }
+            });
+        } else {
+            attachOverlay(act, null);
+        }
     }
 
-    private static void addOverlayEntry(final Activity activity) {
+    private static boolean looksLikeSettings(Activity activity) {
+        String lower = activity.getClass().getName().toLowerCase();
+        if (lower.contains("setting") && !lower.contains("settingme")) return true;
+        return hasSettingsTitle(activity);
+    }
+
+    /** Same heuristic as WeChatTablet: scan up to 300 visible nodes for a 「设置」 title. */
+    private static boolean hasSettingsTitle(Activity activity) {
+        try {
+            View decor = activity.getWindow() != null
+                    ? activity.getWindow().getDecorView() : null;
+            if (!(decor instanceof ViewGroup)) return false;
+            return scanForSettingsTitle((ViewGroup) decor, 0, new int[]{300});
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean scanForSettingsTitle(ViewGroup group, int depth, int[] budget) {
+        if (budget[0] <= 0 || depth > 10) return false;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            if (budget[0] <= 0) return false;
+            budget[0]--;
+            View child = group.getChildAt(i);
+            if (child instanceof TextView && child.getVisibility() == View.VISIBLE) {
+                CharSequence cs = ((TextView) child).getText();
+                if (cs != null) {
+                    String text = cs.toString().trim();
+                    if ("设置".equals(text) || "QQ设置".equals(text)) return true;
+                }
+            }
+            if (child instanceof ViewGroup
+                    && scanForSettingsTitle((ViewGroup) child, depth + 1, budget)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void attachOverlay(final Activity activity, ViewGroup decorView) {
+        // Provider injection succeeded -> do not show a second entry.
+        if (injectedOk) return;
         try {
             View root = activity.findViewById(android.R.id.content);
             if (!(root instanceof ViewGroup)) return;
             ViewGroup content = (ViewGroup) root;
-            final String viewTag = "qeb_status_entry";
-            if (content.findViewWithTag(viewTag) != null) return;
+            if (content.findViewWithTag(OVERLAY_TAG) != null) return;
 
             float density = activity.getResources().getDisplayMetrics().density;
             int padH = Math.round(14 * density);
-            int padV = Math.round(8 * density);
+            int padV = Math.round(9 * density);
             TextView chip = new TextView(activity);
-            chip.setTag(viewTag);
-            chip.setText("QQ增强 · 模块状态");
+            chip.setTag(OVERLAY_TAG);
+            chip.setText("⚙ 模块状态");
+            chip.setContentDescription("QQEnhancedBypass 模块状态");
             chip.setTextColor(Color.WHITE);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             chip.setPadding(padH, padV, padH, padV);
             chip.setElevation(6 * density);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xCC2B6CB0);
-            bg.setCornerRadius(20 * density);
+            bg.setColor(Color.parseColor("#3A76F0"));
+            bg.setCornerRadius(22 * density);
             chip.setBackground(bg);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -147,347 +725,27 @@ public final class QQSettingEntry {
                 }
             });
 
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM | Gravity.END);
-            lp.setMargins(0, 0, Math.round(16 * density), Math.round(96 * density));
-            content.addView(chip, lp);
-            ModuleStatus.setEntryStatus("已显示", "设置页悬浮入口（" + activity.getClass().getSimpleName() + "）");
-            XposedEntry.log("QQSettingEntry: overlay entry added to " + activity.getClass().getName());
+            if (content instanceof FrameLayout) {
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.END | Gravity.BOTTOM);
+                lp.rightMargin = Math.round(16 * density);
+                lp.bottomMargin = Math.round(96 * density);
+                content.addView(chip, lp);
+            } else {
+                content.addView(chip, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            XposedEntry.log("QQSettingEntry: overlay entry added to "
+                    + activity.getClass().getName());
         } catch (Throwable t) {
             XposedEntry.logError("QQSettingEntry overlay add failed", t);
         }
     }
 
-    public static void install(XC_LoadPackage.LoadPackageParam lpparam, Context context) {
-        synchronized (QQSettingEntry.class) {
-            if (installed) return;
-            installed = true;
-        }
-        try {
-            List<String> providerCandidates = new ArrayList<>();
-            List<String> itemCandidates = new ArrayList<>();
-            DexKitBridge bridge = DexKitDetector.isReady() ? DexKitDetector.getBridge() : null;
-            if (bridge != null) {
-                providerCandidates.addAll(findProviders(bridge));
-                itemCandidates.addAll(findItems(bridge));
-            }
-            Collections.addAll(providerCandidates,
-                    "com.tencent.mobileqq.setting.main.NewSettingConfigProvider",
-                    "com.tencent.mobileqq.setting.main.MainSettingConfigProvider");
-            Collections.addAll(itemCandidates,
-                    "com.tencent.mobileqq.setting.processor.SimpleItemProcessor",
-                    "com.tencent.mobileqq.setting.processor.ItemProcessor");
-
-            Class<?> providerClass = null;
-            String providerName = null;
-            for (String name : distinct(providerCandidates)) {
-                try {
-                    Class<?> candidate = Class.forName(name, false, lpparam.classLoader);
-                    if (countListContextMethods(candidate) > 0) {
-                        providerClass = candidate;
-                        providerName = name;
-                        break;
-                    }
-                } catch (Throwable ignored) {}
-            }
-
-            Class<?> itemClass = null;
-            String itemName = null;
-            for (String name : distinct(itemCandidates)) {
-                try {
-                    Class<?> candidate = Class.forName(name, false, lpparam.classLoader);
-                    if (hasFunction0Setter(candidate) && hasItemConstructor(candidate, context)) {
-                        itemClass = candidate;
-                        itemName = name;
-                        break;
-                    }
-                } catch (Throwable ignored) {}
-            }
-
-            if (providerClass == null || itemClass == null) {
-                String detail = "provider=" + providerName + ", item=" + itemName;
-                ModuleStatus.setEntryStatus("未注入", detail);
-                XposedEntry.log("QQSettingEntry: usable setting classes not found (" + detail + ")");
-                return;
-            }
-
-            int hooked = 0;
-            for (Class<?> c = providerClass; c != null && c != Object.class; c = c.getSuperclass()) {
-                for (Method method : c.getDeclaredMethods()) {
-                    if (!isListContextMethod(method)) continue;
-                    try {
-                        method.setAccessible(true);
-                        XposedBridge.hookMethod(method, new EntryHook(itemClass));
-                        hooked++;
-                    } catch (Throwable t) {
-                        XposedEntry.log("QQSettingEntry: hook method failed: " + t);
-                    }
-                }
-            }
-
-            if (hooked == 0) {
-                ModuleStatus.setEntryStatus("未注入", "设置列表方法未找到");
-                XposedEntry.log("QQSettingEntry: no List(Context) method in " + providerName);
-            } else {
-                String detail = providerClass.getSimpleName() + " / " + itemClass.getSimpleName();
-                ModuleStatus.setEntryStatus("已挂载", "打开 QQ 设置时注入（" + detail + "）");
-                XposedEntry.log("QQSettingEntry: hooked " + providerName + " (" + hooked
-                        + " method), item=" + itemName);
-            }
-        } catch (Throwable t) {
-            ModuleStatus.setEntryStatus("注入失败",
-                    t.getClass().getSimpleName() + ": " + t.getMessage());
-            XposedEntry.logError("QQSettingEntry install failed", t);
-        }
-    }
-
-    private static boolean isListContextMethod(Method method) {
-        Class<?>[] params = method.getParameterTypes();
-        return params.length == 1
-                && Context.class.isAssignableFrom(params[0])
-                && List.class.isAssignableFrom(method.getReturnType());
-    }
-
-    private static int countListContextMethods(Class<?> clazz) {
-        int count = 0;
-        for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method method : c.getDeclaredMethods()) {
-                if (isListContextMethod(method)) count++;
-            }
-        }
-        return count;
-    }
-
-    private static boolean hasFunction0Setter(Class<?> clazz) {
-        for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method method : c.getDeclaredMethods()) {
-                if (method.getParameterCount() != 1) continue;
-                if ("kotlin.jvm.functions.Function0".equals(
-                        method.getParameterTypes()[0].getName())) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasItemConstructor(Class<?> clazz, Context context) {
-        if (hasConstructor(clazz, context, ITEM_ORDER, ITEM_TITLE, 1, null)) return true;
-        return hasConstructor(clazz, context, ITEM_ORDER, ITEM_TITLE, 1);
-    }
-
-    private static boolean hasConstructor(Class<?> clazz, Object... args) {
-        for (Constructor<?> ctor : clazz.getDeclaredConstructors()) {
-            Class<?>[] params = ctor.getParameterTypes();
-            if (params.length != args.length) continue;
-            boolean compatible = true;
-            for (int i = 0; i < params.length; i++) {
-                if (!isCompatible(params[i], args[i])) {
-                    compatible = false;
-                    break;
-                }
-            }
-            if (compatible) return true;
-        }
-        return false;
-    }
-
-    private static List<String> findProviders(DexKitBridge bridge) {
-        List<String> result = new ArrayList<>();
-        try {
-            List<ClassData> list = bridge.findClass(FindClass.create()
-                    .searchPackages("com.tencent.mobileqq.setting.main")
-                    .matcher(ClassMatcher.create().superClass(
-                            "com.tencent.mobileqq.setting.processor.SettingConfigProvider")));
-            addNames(result, list);
-            if (!result.isEmpty()) {
-                XposedEntry.log("QQSettingEntry: DexKit providers=" + result);
-            }
-        } catch (Throwable t) {
-            XposedEntry.log("QQSettingEntry: provider query failed: " + t);
-        }
-        return result;
-    }
-
-    private static List<String> findItems(DexKitBridge bridge) {
-        List<String> result = new ArrayList<>();
-        try {
-            List<ClassData> list = bridge.findClass(FindClass.create()
-                    .searchPackages("com.tencent.mobileqq.setting.processor")
-                    .matcher(ClassMatcher.create().usingStrings("context", "leftText")));
-            addNames(result, list);
-            if (!result.isEmpty()) {
-                XposedEntry.log("QQSettingEntry: DexKit items(package)=" + result);
-            }
-        } catch (Throwable t) {
-            XposedEntry.log("QQSettingEntry: item package query failed: " + t);
-        }
-        try {
-            List<ClassData> list = bridge.findClass(FindClass.create()
-                    .matcher(ClassMatcher.create().usingStrings(
-                            "context", "leftText", "SimpleItemProcessor")));
-            addNames(result, list);
-            if (!result.isEmpty()) {
-                XposedEntry.log("QQSettingEntry: DexKit items(broad)=" + result);
-            }
-        } catch (Throwable t) {
-            XposedEntry.log("QQSettingEntry: item broad query failed: " + t);
-        }
-        return result;
-    }
-
-    private static void addNames(List<String> out, List<ClassData> list) {
-        if (list == null) return;
-        for (ClassData data : list) {
-            if (data == null) continue;
-            String name = data.getName();
-            if (name != null && !name.isEmpty() && !out.contains(name)) {
-                out.add(name);
-            }
-        }
-    }
-
-    private static List<String> distinct(List<String> input) {
-        List<String> out = new ArrayList<>();
-        for (String name : input) {
-            if (name != null && !name.isEmpty() && !out.contains(name)) {
-                out.add(name);
-            }
-        }
-        return out;
-    }
-
-    private static final class EntryHook extends XC_MethodHook {
-        private final Class<?> itemClass;
-
-        EntryHook(Class<?> itemClass) {
-            this.itemClass = itemClass;
-        }
-
-        @Override
-        protected void afterHookedMethod(MethodHookParam param) {
-            try {
-                Object result = param.getResult();
-                if (!(result instanceof List)) return;
-                @SuppressWarnings("unchecked")
-                List<Object> list = (List<Object>) result;
-                if (list.isEmpty()) return;
-                synchronized (INJECTED_LISTS) {
-                    if (INJECTED_LISTS.contains(list)) return;
-                    INJECTED_LISTS.add(list);
-                }
-                Context context = null;
-                if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
-                    context = (Context) param.args[0];
-                }
-                if (context == null) return;
-
-                addEntry(list, context);
-            } catch (Throwable t) {
-                ModuleStatus.setEntryStatus("注入失败",
-                        t.getClass().getSimpleName() + ": " + t.getMessage());
-                XposedEntry.logError("QQSettingEntry inject failed", t);
-            }
-        }
-
-        private void addEntry(List<Object> list, Context context) throws Exception {
-            int iconRes = 0;
-            try {
-                iconRes = context.getResources().getIdentifier(
-                        "qui_delete_light_selector", "drawable", "com.tencent.mobileqq");
-            } catch (Throwable ignored) {}
-            if (iconRes == 0) {
-                iconRes = android.R.drawable.ic_dialog_info;
-            }
-
-            Object item = makeItem(itemClass, context, ITEM_ORDER, ITEM_TITLE, iconRes);
-            setClickListener(item, context);
-
-            Object template = list.get(0);
-            Class<?> groupClass = template.getClass();
-            Object group;
-            try {
-                group = newInstanceWithArgs(groupClass, Arrays.asList(item), GROUP_TITLE, "", 0, null);
-            } catch (NoSuchMethodException e) {
-                group = newInstanceWithArgs(groupClass, Arrays.asList(item), GROUP_TITLE, "", 0);
-            }
-
-            int index = Math.min(1, list.size());
-            list.add(index, group);
-            ModuleStatus.setEntryStatus("已注入", "打开 QQ -> 设置即可查看");
-            XposedEntry.log("QQSettingEntry: injected entry at index " + index);
-        }
-    }
-
-    private static Object makeItem(Class<?> itemClass, Context context,
-                                   int order, String title, int iconRes) throws Exception {
-        try {
-            return newInstanceWithArgs(itemClass, context, order, title, iconRes, null);
-        } catch (NoSuchMethodException ignored) {
-            return newInstanceWithArgs(itemClass, context, order, title, iconRes);
-        }
-    }
-
-    private static void setClickListener(Object item, final Context context) throws Exception {
-        Method setter = null;
-        for (Class<?> c = item.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method method : c.getDeclaredMethods()) {
-                if (method.getParameterCount() != 1) continue;
-                String paramName = method.getParameterTypes()[0].getName();
-                if (!"kotlin.jvm.functions.Function0".equals(paramName)) continue;
-                if (method.getReturnType() == void.class) {
-                    setter = method;
-                    break;
-                }
-                if (setter == null) setter = method;
-            }
-            if (setter != null && setter.getReturnType() == void.class) break;
-        }
-        if (setter == null) {
-            throw new NoSuchMethodException("Function0 setter not found in " + item.getClass().getName());
-        }
-        setter.setAccessible(true);
-        Class<?> functionType = setter.getParameterTypes()[0];
-        ClassLoader loader = functionType.getClassLoader();
-        if (loader == null) loader = QQSettingEntry.class.getClassLoader();
-        Object proxy = Proxy.newProxyInstance(loader, new Class<?>[]{functionType},
-                new ClickHandler(context));
-        setter.invoke(item, proxy);
-    }
-
-    private static final class ClickHandler implements InvocationHandler {
-        private final Context context;
-
-        ClickHandler(Context context) {
-            this.context = context;
-        }
-
-        @Override
-        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-            String name = method.getName();
-            if ("invoke".equals(name)) {
-                showStatusDialog(context);
-                return kotlinUnit();
-            }
-            if ("toString".equals(name)) return "QQEnhancedBypassStatus";
-            if ("hashCode".equals(name)) return System.identityHashCode(proxy);
-            if ("equals".equals(name)) return proxy == (args != null && args.length > 0 ? args[0] : null);
-            return null;
-        }
-
-        private Object kotlinUnit() {
-            try {
-                ClassLoader loader = context.getClassLoader();
-                if (loader == null) loader = QQSettingEntry.class.getClassLoader();
-                Class<?> unitClass = Class.forName("kotlin.Unit", false, loader);
-                return unitClass.getField("INSTANCE").get(null);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-    }
+    // ------------------------------------------------------------------ status dialog
 
     private static void showStatusDialog(final Context context) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
@@ -532,47 +790,5 @@ public final class QQSettingEntry {
                 }
             }
         });
-    }
-
-    private static Object newInstanceWithArgs(Class<?> clazz, Object... args) throws Exception {
-        for (Constructor<?> ctor : clazz.getDeclaredConstructors()) {
-            Class<?>[] params = ctor.getParameterTypes();
-            if (params.length != args.length) continue;
-            boolean compatible = true;
-            for (int i = 0; i < params.length; i++) {
-                if (!isCompatible(params[i], args[i])) {
-                    compatible = false;
-                    break;
-                }
-            }
-            if (!compatible) continue;
-            ctor.setAccessible(true);
-            try {
-                return ctor.newInstance(args);
-            } catch (InvocationTargetException e) {
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                throw new RuntimeException(cause);
-            }
-        }
-        StringBuilder constructors = new StringBuilder();
-        for (Constructor<?> ctor : clazz.getDeclaredConstructors()) {
-            constructors.append(Arrays.toString(ctor.getParameterTypes())).append(' ');
-        }
-        throw new NoSuchMethodException("No constructor for " + Arrays.toString(args)
-                + " in " + clazz.getName() + " constructors: " + constructors);
-    }
-
-    private static boolean isCompatible(Class<?> param, Object arg) {
-        if (arg == null) return !param.isPrimitive();
-        if (param.isInstance(arg)) return true;
-        if (arg instanceof Integer) return param == int.class || param == Integer.class;
-        if (arg instanceof Long) return param == long.class || param == Long.class;
-        if (arg instanceof Boolean) return param == boolean.class || param == Boolean.class;
-        if (arg instanceof Short) return param == short.class || param == Short.class;
-        if (arg instanceof Byte) return param == byte.class || param == Byte.class;
-        if (arg instanceof Character) return param == char.class || param == Character.class;
-        if (arg instanceof Float) return param == float.class || param == Float.class;
-        if (arg instanceof Double) return param == double.class || param == Double.class;
-        return false;
     }
 }
