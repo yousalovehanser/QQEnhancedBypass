@@ -1,0 +1,312 @@
+package io.github.xalsace.qqbypass.hooks;
+
+import android.os.Build;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+import io.github.xalsace.qqbypass.XposedEntry;
+import io.github.xalsace.qqbypass.config.HookConfig;
+import io.github.xalsace.qqbypass.utils.HookUtils;
+
+/**
+ * Tablet-style device fingerprint replacement, opt-in via the status page switch.
+ *
+ * Ported from WeChatTablet's QQSafetyShield device identity spoof (own-device profile):
+ *  - oicq.wlogin_sdk.tools.util: guid / mac / android_id + stop save/needChangeGuid
+ *  - com.tencent.qimei.sdk.Qimei.getQimei16/getQimei36
+ *  - Settings.Secure android_id
+ * Linked with upstream PR #5: rebuild http.agent and Pandora model getters from the
+ * current Build fields, plus suppress Pandora anomaly reports and QSec SocketStatus.
+ *
+ * When switch is OFF nothing in this class is installed, so launch behavior stays on
+ * the proven baseline and no real device identifier is touched.
+ */
+public final class DeviceIdentitySpoofHook {
+
+    // Defaults copied from WeChatTablet's own-device (user 0) profile.
+    private static final String GUID_HEX = "8d4e6f1a2b3c4d5e6f7a8b9c0d1e2f3a";
+    private static final String ANDROID_ID = "b3d5f7a90c1e2f46";
+    private static final String MAC = "12:34:56:78:9a:bc";
+    private static final String QIMEI = "7d2e4f6a8b0c1d3e5f7a9b1c2d4e6f8a0b2c4d6e";
+
+    private static volatile boolean httpAgentLogged = false;
+    private static volatile boolean reporterLogged = false;
+    private static volatile boolean socketLogged = false;
+
+    private DeviceIdentitySpoofHook() {}
+
+    public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (!HookConfig.ENABLE_FINGERPRINT_SPOOF) {
+            XposedEntry.log("Device fingerprint spoof: OFF, skip");
+            return;
+        }
+        XposedEntry.log("Initializing tablet-style device fingerprint spoof");
+        installWLoginSpoof(lpparam);
+        installQimeiSpoof(lpparam);
+        installAndroidIdSpoof();
+        installHttpAgent();
+        installDeviceMonitor();
+        installMonitorReporter();
+        installQSecSocketStatus(lpparam);
+        HookConfig.loadPackageParam = lpparam;
+        XposedEntry.log("Device fingerprint spoof armed: androidId=" + ANDROID_ID + ", mac=" + MAC);
+    }
+
+    // ------------------------------------------------------------ wlogin identity
+
+    private static void installWLoginSpoof(XC_LoadPackage.LoadPackageParam lpparam) {
+        Class<?> util = XposedHelpers.findClassIfExists("oicq.wlogin_sdk.tools.util",
+                lpparam.classLoader);
+        if (util == null) {
+            XposedEntry.log("Fingerprint spoof: wlogin util not found");
+            return;
+        }
+        byte[] guidBytes = hexToBytes(GUID_HEX);
+        hookBytesOrString(util, setOf("generateGuid", "getGuidFromFile", "get_last_guid"),
+                "wlogin.guid", guidBytes, GUID_HEX);
+        hookBytesOrString(util, setOf("get_mac_addr", "get_last_mac"),
+                "wlogin.mac", MAC.getBytes(StandardCharsets.UTF_8), MAC);
+        hookBytesOrString(util, setOf("get_saved_android_id"),
+                "wlogin.android_id", ANDROID_ID.getBytes(StandardCharsets.UTF_8), ANDROID_ID);
+        hookBoolean(util, setOf("needChangeGuid"), "wlogin.needChangeGuid", false);
+        suppressWrites(util, setOf("save_cur_guid", "save_cur_mac", "saveGuidToFile",
+                "save_android_id", "save_cur_flag"));
+    }
+
+    private static Set<String> setOf(String... values) {
+        return new HashSet<String>(Arrays.asList(values));
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static void hookBytesOrString(Class<?> clazz, Set<String> names, String tag,
+                                          final byte[] bytesValue, final String stringValue) {
+        int bound = 0;
+        for (final Method m : clazz.getDeclaredMethods()) {
+            if (!names.contains(m.getName())) continue;
+            if (Modifier.isAbstract(m.getModifiers())) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (m.getReturnType() == byte[].class && bytesValue != null) {
+                            param.setResult(bytesValue.clone());
+                        } else if (m.getReturnType() == String.class && stringValue != null) {
+                            param.setResult(stringValue);
+                        }
+                    }
+                });
+                bound++;
+            } catch (Throwable t) {
+                XposedEntry.log("Fingerprint spoof " + tag + "." + m.getName() + " failed: " + t);
+            }
+        }
+        XposedEntry.log("Fingerprint spoof " + tag + " bound=" + bound);
+    }
+
+    private static void hookBoolean(Class<?> clazz, Set<String> names, String tag, final boolean value) {
+        int bound = 0;
+        for (final Method m : clazz.getDeclaredMethods()) {
+            if (!names.contains(m.getName())) continue;
+            if (m.getReturnType() != boolean.class) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        param.setResult(value);
+                    }
+                });
+                bound++;
+            } catch (Throwable t) {
+                XposedEntry.log("Fingerprint spoof " + tag + "." + m.getName() + " failed: " + t);
+            }
+        }
+        XposedEntry.log("Fingerprint spoof " + tag + " bound=" + bound);
+    }
+
+    private static void suppressWrites(Class<?> clazz, Set<String> names) {
+        int bound = 0;
+        for (final Method m : clazz.getDeclaredMethods()) {
+            if (!names.contains(m.getName())) continue;
+            if (Modifier.isAbstract(m.getModifiers())) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        Class<?> rt = m.getReturnType();
+                        if (rt == void.class) param.setResult(null);
+                        else if (rt == boolean.class) param.setResult(false);
+                        else if (rt == int.class) param.setResult(0);
+                        else if (rt == long.class) param.setResult(0L);
+                        else if (rt == byte[].class) param.setResult(new byte[0]);
+                        else param.setResult(null);
+                    }
+                });
+                bound++;
+            } catch (Throwable t) {
+                XposedEntry.log("Fingerprint spoof suppress " + m.getName() + " failed: " + t);
+            }
+        }
+        XposedEntry.log("Fingerprint spoof suppressed writes bound=" + bound);
+    }
+
+    // ------------------------------------------------------------ Qimei
+
+    private static void installQimeiSpoof(XC_LoadPackage.LoadPackageParam lpparam) {
+        Class<?> qimei = XposedHelpers.findClassIfExists("com.tencent.qimei.sdk.Qimei",
+                lpparam.classLoader);
+        if (qimei == null) {
+            XposedEntry.log("Fingerprint spoof: Qimei class not found, skipped");
+            return;
+        }
+        hookBytesOrString(qimei, setOf("getQimei16", "getQimei36"),
+                "qimei", QIMEI.getBytes(StandardCharsets.UTF_8), QIMEI);
+    }
+
+    // ------------------------------------------------------------ Settings.Secure
+
+    private static void installAndroidIdSpoof() {
+        HookUtils.hookAllMethods("android.provider.Settings$Secure", "getString",
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args == null || param.args.length == 0) return;
+                        String key = null;
+                        for (int i = param.args.length - 1; i >= 0; i--) {
+                            if (param.args[i] instanceof String) { key = (String) param.args[i]; break; }
+                        }
+                        if ("android_id".equals(key)) {
+                            param.setResult(ANDROID_ID);
+                        }
+                    }
+                });
+    }
+
+    // ------------------------------------------------------------ PR #5 linked hooks
+
+    private static void installHttpAgent() {
+        final String vmVersion = System.getProperty("java.vm.version", "2.1.0");
+        HookUtils.hookAllMethods("java.lang.System", "getProperty", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                if (param.args == null || param.args.length == 0) return;
+                if (!(param.args[0] instanceof String)) return;
+                if (!"http.agent".equals(param.args[0])) return;
+
+                String ua = "Dalvik/" + vmVersion
+                        + " (Linux; U; Android " + Build.VERSION.RELEASE
+                        + "; " + Build.MODEL + " Build/" + Build.ID + ")";
+                if (!httpAgentLogged) {
+                    httpAgentLogged = true;
+                    XposedEntry.log("System.getProperty(http.agent) rebuilt -> " + ua);
+                }
+                param.setResult(ua);
+            }
+        });
+    }
+
+    private static void installDeviceMonitor() {
+        hookMonitorString("getModel", new ValueProvider() {
+            public String get() { return Build.MODEL; }
+        });
+        hookMonitorString("getBrand", new ValueProvider() {
+            public String get() { return Build.BRAND; }
+        });
+        hookMonitorString("getManufacturer", new ValueProvider() {
+            public String get() { return Build.MANUFACTURER; }
+        });
+        hookMonitorString("getDevice", new ValueProvider() {
+            public String get() { return Build.DEVICE; }
+        });
+    }
+
+    private interface ValueProvider {
+        String get();
+    }
+
+    private static void hookMonitorString(String methodName, final ValueProvider provider) {
+        HookUtils.hookAllMethods(
+                "com.tencent.qmethod.pandoraex.monitor.DeviceInfoMonitor", methodName,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.getResult() instanceof String) {
+                            param.setResult(provider.get());
+                        }
+                    }
+                });
+    }
+
+    private static void installMonitorReporter() {
+        HookUtils.hookAllMethods(
+                "com.tencent.qmethod.pandoraex.core.MonitorReporter", "report",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (!(param.method instanceof Method)) return;
+                        if (((Method) param.method).getReturnType() != void.class) return;
+                        param.setResult(null);
+                        if (!reporterLogged) {
+                            reporterLogged = true;
+                            XposedEntry.log("Pandora MonitorReporter.report suppressed");
+                        }
+                    }
+                });
+    }
+
+    private static void installQSecSocketStatus(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> clazz = XposedHelpers.findClassIfExists(
+                    "com.tencent.mobileqq.qsec.qsecurity.utils.SocketStatus",
+                    lpparam.classLoader);
+            if (clazz == null) {
+                XposedEntry.log("Fingerprint spoof: SocketStatus not present, skip");
+                return;
+            }
+            int hooked = 0;
+            for (Method m : clazz.getDeclaredMethods()) {
+                if (!"checkSocket".equals(m.getName())) continue;
+                if (m.getReturnType() != int.class) continue;
+                if (m.getParameterTypes().length != 1 || m.getParameterTypes()[0] != String.class) continue;
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                            param.setResult(0);
+                            if (!socketLogged) {
+                                socketLogged = true;
+                                XposedEntry.log("QSec SocketStatus.checkSocket neutralized -> 0");
+                            }
+                        }
+                    });
+                    hooked++;
+                } catch (Throwable t) {
+                    XposedEntry.log("SocketStatus hook failed: " + t);
+                }
+            }
+            XposedEntry.log("QSec SocketStatus checkSocket hooks: " + hooked);
+        } catch (Throwable t) {
+            XposedEntry.log("QSec SocketStatus hook failed: " + t);
+        }
+    }
+}

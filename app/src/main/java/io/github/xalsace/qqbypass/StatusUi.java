@@ -120,6 +120,9 @@ public final class StatusUi {
         section(root, "策略模式");
         modeSection(root);
 
+        section(root, "设备指纹修改（Tablet 同款）");
+        fingerprintSection(root);
+
         section(root, "最近日志");
         root.addView(logView());
 
@@ -359,6 +362,47 @@ public final class StatusUi {
         }
         Toast.makeText(context, "已选择" + HookConfig.labelFor(mode)
                 + "，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
+        Context base = unwrapActivity(context);
+        dialog.dismiss();
+        show(base != null ? base : context);
+    }
+
+    private void fingerprintSection(LinearLayout root) {
+        boolean active = HookConfig.ENABLE_FINGERPRINT_SPOOF;
+        boolean saved = HookConfig.readSavedFingerprintSpoof(context);
+        statusRow(root, "当前生效", active
+                ? "已开启：替换 wlogin guid/mac/android_id + Qimei + http.agent"
+                : "已关闭：保持真实设备指纹，不安装设备指纹 Hook");
+        if (active != saved) {
+            statusRow(root, "待生效（重启 QQ 后）", saved ? "开启" : "关闭");
+        }
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(2));
+        row.addView(smallButton("开启指纹修改", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectFingerprintSpoof(true); }
+        }));
+        row.addView(smallButton("关闭指纹修改", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectFingerprintSpoof(false); }
+        }));
+        root.addView(row);
+
+        TextView hint = new TextView(context);
+        hint.setText("开启后替换为固定的一套设备指纹，并联动 PR #5 重建 http.agent；"
+                + "需强停并重启 QQ 生效。关闭后恢复真实设备指纹。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(Color.parseColor("#757575"));
+        hint.setPadding(0, dp(2), 0, dp(4));
+        root.addView(hint);
+    }
+
+    private void selectFingerprintSpoof(boolean enabled) {
+        if (!HookConfig.saveFingerprintSpoof(context, enabled)) {
+            Toast.makeText(context, "保存设备指纹开关失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, "已" + (enabled ? "开启" : "关闭")
+                + "设备指纹修改，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
         Context base = unwrapActivity(context);
         dialog.dismiss();
         show(base != null ? base : context);

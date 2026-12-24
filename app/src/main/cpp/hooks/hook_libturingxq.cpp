@@ -80,7 +80,7 @@ void install_hooks() {
     bytehook_hook_all(nullptr, "sendto", (void*)fake_sendto, nullptr, nullptr);
     const char* targets[] = {
         "libfekit.so", "libturingxq.so", "libturingmfa.so",
-        "libMSFKernel.so", "libQSec.so", "libmsfbootV2.so", nullptr
+        "libMSFKernel.so", "libQSec.so", nullptr
     };
     for (int i = 0; targets[i]; i++) {
         bytehook_hook_single(targets[i], nullptr, "sendmsg",

@@ -22,6 +22,7 @@ public class HookConfig {
     public static final String MODE_DYNAMIC = "dynamic";
     public static final String MODE_QQ950 = "qq950";
     private static final String MODE_FILE = "qeb_hook_mode.txt";
+    private static final String FINGERPRINT_FILE = "qeb_fingerprint_spoof.txt";
 
     public static XC_LoadPackage.LoadPackageParam loadPackageParam;
     public static ClassLoader classLoader;
@@ -36,6 +37,7 @@ public class HookConfig {
     public static boolean ENABLE_RUNTIME_BYPASS = true;
     public static boolean ENABLE_QQ950_PATCH = true;        // QQ 9.3.50 detection-point completion
     public static boolean ENABLE_QQ950_RISK_BLOCK = true;   // Tier 2: object-return risk blocks (NPE-caveat; disable if NPE appears)
+    public static boolean ENABLE_FINGERPRINT_SPOOF = false; // Tablet-style device fingerprint replacement (opt-in)
 
     // Verbose logging
     public static boolean VERBOSE_LOGGING = true;
@@ -55,6 +57,7 @@ public class HookConfig {
         String saved = readModeFromFile(hostModeFile(lpparam));
         activeMode = normalizeMode(saved);
         applyMode();
+        ENABLE_FINGERPRINT_SPOOF = readFingerprintFromFile(hostFingerprintFile(lpparam));
     }
 
     private static void applyMode() {
@@ -168,6 +171,71 @@ public class HookConfig {
             }
             out = new FileOutputStream(file, false);
             out.write(normalized.getBytes("UTF-8"));
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static File hostFingerprintFile(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam == null || lpparam.appInfo == null || lpparam.appInfo.dataDir == null) {
+            return null;
+        }
+        return new File(new File(lpparam.appInfo.dataDir, "files"), FINGERPRINT_FILE);
+    }
+
+    private static File contextFingerprintFile(Context context) {
+        if (context == null) return null;
+        try {
+            File dir = context.getFilesDir();
+            return dir == null ? null : new File(dir, FINGERPRINT_FILE);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean readFingerprintFromFile(File file) {
+        if (file == null || !file.exists()) return false;
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(file);
+            byte[] buf = new byte[16];
+            int n = in.read(buf);
+            if (n <= 0) return false;
+            String v = new String(buf, 0, n, "UTF-8").trim().toLowerCase();
+            return "1".equals(v) || "true".equals(v) || "on".equals(v) || "enabled".equals(v);
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Read persisted fingerprint switch without changing this process's active value. */
+    public static boolean readSavedFingerprintSpoof(Context context) {
+        return readFingerprintFromFile(contextFingerprintFile(context));
+    }
+
+    /** Persist fingerprint switch for the next QQ process start. */
+    public static boolean saveFingerprintSpoof(Context context, boolean enabled) {
+        File file = contextFingerprintFile(context);
+        if (file == null) return false;
+        FileOutputStream out = null;
+        try {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            out = new FileOutputStream(file, false);
+            out.write((enabled ? "1" : "0").getBytes("UTF-8"));
             out.flush();
             return true;
         } catch (Throwable t) {

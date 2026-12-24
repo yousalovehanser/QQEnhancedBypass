@@ -43,11 +43,15 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 + " (dynamic=" + HookConfig.isDynamicEnabled()
                 + ", qq950=" + HookConfig.isQQ950Enabled() + ")");
 
-        // Always-on device consistency / environment hardening (both strategy modes).
-        try {
-            DeviceConsistencyHook.hook(lpparam);
-        } catch (Throwable t) {
-            log("DeviceConsistencyHook error: " + t.getMessage());
+        // Opt-in tablet-style device fingerprint spoof + PR #5 linkage.
+        if (HookConfig.ENABLE_FINGERPRINT_SPOOF) {
+            try {
+                DeviceIdentitySpoofHook.hook(lpparam);
+            } catch (Throwable t) {
+                logError("DeviceIdentitySpoofHook error", t);
+            }
+        } else {
+            log("Device fingerprint spoof: OFF");
         }
 
         // Process gate: DexKitBridge.create() parses the whole ~112MB APK. QQ runs

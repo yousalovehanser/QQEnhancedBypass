@@ -107,8 +107,8 @@ public class QQ950PatchHook {
      *    refresh failure (error codes 140022014/15/16 or refreshMethodNeedKick).
      *  - com.tencent.mobileqq.login.api.impl.UidServiceImpl.kickToLoginPage():
      *    startRequestUid failure fallback.
-     * Both are void on QQ 9.3.50; only void overloads are blocked so a signature
-     * change cannot trigger an Xposed return-type ClassCastException.
+     * Both are hooked for observation only (not blocked) to avoid leaving the
+     * login state inconsistent; only void overloads are hooked.
      */
     private static void hookLoginKickFallbacks() {
         final String aoCls = "com.tencent.mobileqq.login.ntlogin.ao";
@@ -127,8 +127,10 @@ public class QQ950PatchHook {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                         Object err = p.args.length > 1 ? p.args[1] : null;
-                        p.setResult(null); // void - crash-safe
-                        XposedEntry.log("[QQ950] blocked ntlogin ticket kick: "
+                        // Observe only: blocking this path may leave UID/ticket state
+                        // inconsistent and cause downstream crashes. Keep logging so
+                        // the actual kick channel is visible in the status export.
+                        XposedEntry.log("[QQ950] observed ntlogin ticket kick: "
                                 + (err == null ? "(null)" : err));
                     }
                 });
@@ -156,8 +158,9 @@ public class QQ950PatchHook {
             XposedBridge.hookMethod(m, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
-                    p.setResult(null); // void - crash-safe
-                    XposedEntry.log("[QQ950] blocked UidServiceImpl.kickToLoginPage");
+                    // Observe only (see ntlogin.ao.f above); do not force a
+                    // half-logged-in state that may crash the login UI.
+                    XposedEntry.log("[QQ950] observed UidServiceImpl.kickToLoginPage");
                 }
             });
             hooked++;
