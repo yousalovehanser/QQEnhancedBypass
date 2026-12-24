@@ -51,6 +51,11 @@ public class XposedEntry implements IXposedHookLoadPackage {
         // and does not depend on DexKit being loadable in LSPatch Integrated.
         if (isMainProcess) {
             try {
+                QQSettingEntry.install(lpparam);
+            } catch (Throwable t) {
+                log("QQSettingEntry provider install error: " + t.getMessage());
+            }
+            try {
                 QQSettingEntry.installActivityFallback(lpparam);
             } catch (Throwable t) {
                 log("QQSettingEntry activity fallback error: " + t.getMessage());
