@@ -16,7 +16,7 @@ import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
  * Keeps the last log lines so loading/hook failures can be inspected without adb.
  */
 public final class ModuleStatus {
-    private static final int MAX_LOGS = 80;
+    private static final int MAX_LOGS = 400;
     private static final ArrayDeque<String> LOGS = new ArrayDeque<>();
     private static final SimpleDateFormat TIME_FORMAT =
             new SimpleDateFormat("HH:mm:ss", Locale.US);
@@ -49,12 +49,27 @@ public final class ModuleStatus {
     }
 
     public static synchronized String getLogsText() {
+        return getLogsText(0);
+    }
+
+    /**
+     * @param maxLines 0 = all buffered lines; >0 = only the most recent N lines
+     */
+    public static synchronized String getLogsText(int maxLines) {
         if (LOGS.isEmpty()) return "(暂无日志)";
+        int total = LOGS.size();
+        int skip = maxLines > 0 && total > maxLines ? total - maxLines : 0;
         StringBuilder sb = new StringBuilder();
+        int index = 0;
         for (String line : LOGS) {
+            if (index++ < skip) continue;
             sb.append(line).append('\n');
         }
         return sb.toString();
+    }
+
+    public static synchronized int getLogCount() {
+        return LOGS.size();
     }
 
     public static String getVersion() {
@@ -129,7 +144,7 @@ public final class ModuleStatus {
             sb.append("（").append(entryDetail).append("）");
         }
         sb.append('\n');
-        sb.append("\n---- 最近日志 ----\n");
+        sb.append("\n---- 完整日志（缓冲 ").append(getLogCount()).append(" 行）----\n");
         sb.append(getLogsText());
         return sb.toString();
     }

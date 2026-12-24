@@ -2,6 +2,12 @@ package io.github.xalsace.qqbypass;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -20,6 +26,14 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
@@ -118,6 +132,12 @@ public final class StatusUi {
                 copyStatus();
             }
         }));
+        buttonRow.addView(smallButton("导出日志", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exportLogFile();
+            }
+        }));
         buttonRow.addView(smallButton("刷新", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -192,7 +212,7 @@ public final class StatusUi {
 
     private TextView logView() {
         TextView log = new TextView(context);
-        log.setText(ModuleStatus.getLogsText());
+        log.setText(ModuleStatus.getLogsText(80));
         log.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         log.setTypeface(Typeface.MONOSPACE);
         log.setTextColor(Color.parseColor("#222222"));
@@ -236,10 +256,66 @@ public final class StatusUi {
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("QQEnhancedBypass status", text));
             }
-            Toast.makeText(context, "已复制状态", Toast.LENGTH_SHORT).show();
+            Toast.makeText(context, "已复制完整状态与日志（" + ModuleStatus.getLogCount() + " 行）",
+                    Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
             XposedEntry.logError("QQSettingEntry copy status failed", t);
             Toast.makeText(context, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /**
+     * One-click export: writes status + full in-memory ring buffer to
+     * Download/QQEnhancedBypass/ (MediaStore on Android 10+), so it can be sent
+     * from any file manager without adb or root.
+     */
+    private void exportLogFile() {
+        String text = ModuleStatus.buildStatusText(context);
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        String fileName = "QQEnhancedBypass-" + stamp + ".txt";
+        try {
+            String location;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/QQEnhancedBypass");
+                ContentResolver resolver = context.getContentResolver();
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new IllegalStateException("MediaStore insert 返回空");
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) throw new IllegalStateException("无法打开导出文件");
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+                location = "下载/QQEnhancedBypass/" + fileName;
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS), "QQEnhancedBypass");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new IllegalStateException("无法创建目录 " + dir);
+                }
+                File file = new File(dir, fileName);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+                location = "下载/QQEnhancedBypass/" + fileName;
+            }
+            Toast.makeText(context, "已导出：" + location, Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            // Fallback: app-specific external dir, always writable without permission.
+            try {
+                File dir = new File(context.getExternalFilesDir(null), "logs");
+                if (!dir.exists()) dir.mkdirs();
+                File file = new File(dir, fileName);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+                Toast.makeText(context, "已导出：" + file.getAbsolutePath(), Toast.LENGTH_LONG).show();
+            } catch (Throwable t2) {
+                XposedEntry.logError("QQSettingEntry export log failed", t);
+                Toast.makeText(context, "导出失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
         }
     }
 
