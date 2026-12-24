@@ -25,13 +25,22 @@ public class DynamicRuntimeMonitorHook {
         "ps", "cat", "mount", "which", "su"
     };
 
+    private static final String SAFE_NOOP_COMMAND = "/system/bin/sh -c exit 1";
+
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!HookConfig.ENABLE_RUNTIME_BYPASS) return;
+        // Universal hooks: ProcessBuilder.start() and Runtime.exec() catch all
+        // command execution, including Pandora RuntimeMonitor.exec, regardless of
+        // whether DexKit dynamic discovery is enabled.
+        hookProcessBuilder();
+        hookRuntimeExecUniversal();
+
+        if (!HookConfig.isDynamicEnabled() || !HookConfig.ENABLE_RUNTIME_BYPASS) {
+            XposedEntry.log("DynamicRuntime: DexKit branch disabled by mode ("
+                    + HookConfig.getActiveModeLabel() + ")");
+            return;
+        }
 
         XposedEntry.log("Initializing DexKit-based Runtime Monitor Bypass");
-
-        // Universal hook: ProcessBuilder.start() - catches all command execution
-        hookProcessBuilder();
 
         // Dynamic hooks: DexKit-discovered Runtime.exec callers
         // Run in background thread; wait for the shared scan instead of a fixed
@@ -67,11 +76,80 @@ public class DynamicRuntimeMonitorHook {
                         // Rewrite to harmless no-op: exit 1 (non-zero = su not found)
                         pb.command("/system/bin/sh", "-c", "exit 1");
                         XposedEntry.log("Neutralized ProcessBuilder root probe: " + joined);
-                    } else if (isMonitoredCommand(joined)) {
+                    } else if (isMonitoredCommand(joined) && !SAFE_NOOP_COMMAND.equals(joined)) {
                         XposedEntry.log("ProcessBuilder command intercepted: " + joined);
                     }
                 }
             });
+    }
+
+    private static void hookRuntimeExecUniversal() {
+        // Runtime.exec(String / String[] / String,String[] / String[],String[] / String[],String[],File)
+        // all funnel through java.lang.Runtime.exec. Universal hook covers direct
+        // callers and Pandora RuntimeMonitor.exec wrappers without needing a string
+        // marker in the wrapper method.
+        try {
+            XposedBridge.hookAllMethods(Runtime.class, "exec", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                    String joined = commandFromArgs(param.args);
+                    if (joined == null || joined.isEmpty()) return;
+
+                    if (isRootProbe(joined)) {
+                        Process safe = createSafeProcess();
+                        if (safe != null) {
+                            param.setResult(safe);
+                            XposedEntry.log("Neutralized Runtime.exec root probe: " + joined);
+                        } else {
+                            XposedEntry.log("Runtime.exec root probe safe process failed: " + joined);
+                        }
+                    } else if (isMonitoredCommand(joined) && !SAFE_NOOP_COMMAND.equals(joined)) {
+                        XposedEntry.log("Runtime.exec command intercepted: " + joined);
+                    }
+                }
+            });
+            XposedEntry.log("Hooked universal Runtime.exec");
+        } catch (Throwable t) {
+            XposedEntry.log("Failed to hook universal Runtime.exec: " + t.getMessage());
+        }
+    }
+
+    private static Process createSafeProcess() {
+        try {
+            return new ProcessBuilder("/system/bin/sh", "-c", "exit 1")
+                    .redirectErrorStream(true)
+                    .start();
+        } catch (Throwable t) {
+            XposedEntry.log("Failed to create safe no-op process: " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static String commandFromArgs(Object[] args) {
+        if (args == null || args.length == 0) return null;
+        Object first = args[0];
+        if (first instanceof String) {
+            // Runtime.exec(String cmd, String[] envp, File dir)
+            return (String) first;
+        }
+        if (first instanceof String[]) {
+            return joinArray((String[]) first);
+        }
+        if (first instanceof java.util.List) {
+            return joinCommand((java.util.List<String>) first);
+        }
+        return first == null ? null : first.toString();
+    }
+
+    private static String joinArray(String[] parts) {
+        if (parts == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (String part : parts) {
+            if (part == null) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(part);
+        }
+        return sb.toString();
     }
 
     private static void hookRuntimeExecCallers(XC_LoadPackage.LoadPackageParam lpparam) {

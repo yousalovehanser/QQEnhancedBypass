@@ -21,6 +21,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
 
@@ -96,10 +97,14 @@ public final class StatusUi {
         statusRow(root, "保护等级", protectionText());
         statusRow(root, "DexKit", dexKitText());
         statusRow(root, "Native", nativeText());
+
         String entry = ModuleStatus.getEntryStatus();
         String detail = ModuleStatus.getEntryDetail();
         statusRow(root, "设置入口", entry
                 + (detail == null || detail.isEmpty() ? "" : "（" + detail + "）"));
+
+        section(root, "策略模式");
+        modeSection(root);
 
         section(root, "最近日志");
         root.addView(logView());
@@ -236,6 +241,51 @@ public final class StatusUi {
             XposedEntry.logError("QQSettingEntry copy status failed", t);
             Toast.makeText(context, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void modeSection(LinearLayout root) {
+        String active = HookConfig.getActiveMode();
+        String saved = HookConfig.readSavedMode(context);
+        statusRow(root, "当前生效", HookConfig.labelFor(active)
+                + "（" + active + "）\n" + HookConfig.getModeDescription(active));
+        if (!active.equals(saved)) {
+            statusRow(root, "待生效（重启 QQ 后）", HookConfig.labelFor(saved)
+                    + "（" + saved + "）");
+        }
+
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(2));
+        row.addView(smallButton("动态", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectMode(HookConfig.MODE_DYNAMIC); }
+        }));
+        row.addView(smallButton("混合", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectMode(HookConfig.MODE_HYBRID); }
+        }));
+        row.addView(smallButton("9.3.50", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectMode(HookConfig.MODE_QQ950); }
+        }));
+        root.addView(row);
+
+        TextView hint = new TextView(context);
+        hint.setText("切换后需强停并重启 QQ 才会生效；通用 Hook 在三种模式下始终启用。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(Color.parseColor("#757575"));
+        hint.setPadding(0, dp(2), 0, dp(4));
+        root.addView(hint);
+    }
+
+    private void selectMode(String mode) {
+        boolean ok = HookConfig.saveMode(context, mode);
+        if (!ok) {
+            Toast.makeText(context, "保存模式失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, "已选择" + HookConfig.labelFor(mode)
+                + "，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
+        Context base = unwrapActivity(context);
+        dialog.dismiss();
+        show(base != null ? base : context);
     }
 
     private String protectionText() {

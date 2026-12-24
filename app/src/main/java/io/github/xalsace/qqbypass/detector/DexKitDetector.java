@@ -152,7 +152,8 @@ public class DexKitDetector {
             // "/proc/self/maps" is the strong signal; "/proc/self/task" and "/proc/"
             // catch variants. OR-union so a method needs only one of them.
             List<MethodData> results = findMethodsUsingAnyString(
-                "/proc/self/maps", "/proc/self/task", "/proc/%d/maps");
+                "/proc/self/maps", "/proc/self/smaps", "/proc/self/mountinfo",
+                "/proc/self/task", "/proc/%d/maps");
 
             detectionCache.put("maps_reader", results);
             XposedBridge.log("[" + TAG + "] Found " + results.size() + " maps readers");
@@ -241,14 +242,16 @@ public class DexKitDetector {
         try {
             XposedBridge.log("[" + TAG + "] Searching for Runtime.exec callers...");
 
+            // No usingStrings("su"): on 9.3.50 the only direct Runtime.exec caller is
+            // Pandora's RuntimeMonitor.exec wrapper, which has no "su" literal in its
+            // body. Match every Runtime.exec caller and let runtime command inspection
+            // neutralize root probes.
             List<MethodData> results = dexKitBridge.findMethod(
                 FindMethod.create()
                     .matcher(MethodMatcher.create()
                         .addInvoke(MethodMatcher.create()
                             .declaredClass("java.lang.Runtime")
                             .name("exec"))
-                        // single string = "contains"; multiple would be AND and over-narrow
-                        .usingStrings("su")
                     )
             );
 
@@ -341,6 +344,30 @@ public class DexKitDetector {
     }
 
     /**
+     * Find emulator detection methods. Markers are unioned because
+     * usingStrings(vararg) is AND; generic "qemu" is deliberately omitted since
+     * qemu.hw.mainkeys is just a navigation-bar property, not emulator detection.
+     */
+    public static List<MethodData> findEmulatorCheckers() {
+        if (detectionCache.containsKey("emulator")) {
+            return detectionCache.get("emulator");
+        }
+
+        try {
+            XposedBridge.log("[" + TAG + "] Searching for emulator checkers...");
+            List<MethodData> results = findMethodsUsingAnyString(
+                "goldfish", "ranchu", "ro.kernel.qemu", "ro.boot.qemu",
+                "genymotion", "com.bluestacks.");
+            detectionCache.put("emulator", results);
+            XposedBridge.log("[" + TAG + "] Found " + results.size() + " emulator checkers");
+            return results;
+        } catch (Exception e) {
+            XposedBridge.log("[" + TAG + "] Error finding emulator checkers: " + e.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    /**
      * Find PackageManager queries for Magisk/LSPosed packages
      */
     public static List<MethodData> findSuspiciousPackageQueries() {
@@ -351,16 +378,31 @@ public class DexKitDetector {
         try {
             XposedBridge.log("[" + TAG + "] Searching for suspicious package queries...");
 
-            List<MethodData> results = dexKitBridge.findMethod(
-                FindMethod.create()
-                    .matcher(MethodMatcher.create()
-                        .addInvoke(MethodMatcher.create()
-                            .declaredClass("android.content.pm.PackageManager")
-                            .name("getPackageInfo"))
-                        // single "contains" marker; runtime isSuspiciousPackage() does the rest
-                        .usingStrings("magisk")
-                    )
-            );
+            // 9.3.50 has no "magisk" string at all, so usingStrings("magisk") was a
+            // dead query. Match the PackageManager APIs themselves (QQ 9.3.50 routes
+            // most calls through Pandora's InstalledAppListMonitor) and filter the
+            // returned package names at runtime.
+            String[] apiNames = {
+                "getPackageInfo", "getInstalledPackages",
+                "getInstalledApplications", "queryIntentActivities"
+            };
+            Map<String, MethodData> unique = new HashMap<>();
+            for (String apiName : apiNames) {
+                try {
+                    List<MethodData> found = dexKitBridge.findMethod(
+                        FindMethod.create()
+                            .matcher(MethodMatcher.create()
+                                .addInvoke(MethodMatcher.create()
+                                    .declaredClass("android.content.pm.PackageManager")
+                                    .name(apiName))
+                            )
+                    );
+                    for (MethodData m : found) unique.put(m.getDescriptor(), m);
+                } catch (Exception e) {
+                    XposedBridge.log("[" + TAG + "] package query failed for '" + apiName + "': " + e.getMessage());
+                }
+            }
+            List<MethodData> results = new ArrayList<>(unique.values());
 
             detectionCache.put("package_query", results);
             XposedBridge.log("[" + TAG + "] Found " + results.size() + " package query methods");

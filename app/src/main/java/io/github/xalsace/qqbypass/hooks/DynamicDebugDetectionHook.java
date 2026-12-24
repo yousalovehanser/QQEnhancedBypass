@@ -26,12 +26,16 @@ import io.github.xalsace.qqbypass.utils.HookUtils;
 public class DynamicDebugDetectionHook {
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!HookConfig.ENABLE_DEBUG_BYPASS) return;
+        // Universal hooks: Android debug APIs. Always enabled regardless of mode.
+        hookDebugAPIs();
+
+        if (!HookConfig.isDynamicEnabled() || !HookConfig.ENABLE_DEBUG_BYPASS) {
+            XposedEntry.log("DynamicDebug: DexKit branch disabled by mode ("
+                    + HookConfig.getActiveModeLabel() + ")");
+            return;
+        }
 
         XposedEntry.log("Initializing DexKit-based Debug Detection Bypass");
-
-        // Universal hooks: Android debug APIs
-        hookDebugAPIs();
 
         // Dynamic hooks: DexKit-discovered debug/emulator checkers
         new Thread(() -> {
@@ -111,22 +115,10 @@ public class DynamicDebugDetectionHook {
         try {
             XposedEntry.log("DynamicDebug: Searching for emulator checkers...");
 
-            // Reuse the shared bridge (owned by DexKitDetector); do NOT close it here.
-            DexKitBridge bridge = DexKitDetector.getBridge();
-            if (bridge == null) {
-                XposedEntry.log("DynamicDebug: shared bridge null, skipping");
-                return;
-            }
-
-            // Find methods checking emulator markers
-            List<MethodData> emulatorCheckers = bridge.findMethod(
-                FindMethod.create()
-                    .matcher(MethodMatcher.create()
-                        .usingStrings("goldfish", "ranchu", "qemu", "vbox", "genymotion")
-                    )
-            );
-
-            // Shared bridge - do NOT close (owned by DexKitDetector)
+            // OR-semantics via DexKitDetector: a single usingStrings(...) call is
+            // AND semantics and matched 0 methods on QQ 9.3.50 because the markers
+            // live in different classes (WebRTC, camerasdk, qimei, etc.).
+            List<MethodData> emulatorCheckers = DexKitDetector.findEmulatorCheckers();
 
             XposedEntry.log("DynamicDebug: Found " + emulatorCheckers.size() + " emulator checkers");
 

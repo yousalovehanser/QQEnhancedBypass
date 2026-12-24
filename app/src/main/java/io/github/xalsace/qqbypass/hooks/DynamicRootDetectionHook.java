@@ -36,12 +36,17 @@ public class DynamicRootDetectionHook {
     };
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!HookConfig.ENABLE_ROOT_BYPASS) return;
+        // Universal hook: File.exists() - catches all path checks. Always on,
+        // even in QQ950-only mode, because it is cheap and version independent.
+        hookFileExists();
+
+        if (!HookConfig.isDynamicEnabled() || !HookConfig.ENABLE_ROOT_BYPASS) {
+            XposedEntry.log("DynamicRoot: DexKit branch disabled by mode ("
+                    + HookConfig.getActiveModeLabel() + ")");
+            return;
+        }
 
         XposedEntry.log("Initializing DexKit-based Root Detection Bypass");
-
-        // Universal hook: File.exists() - catches all path checks
-        hookFileExists();
 
         // Dynamic hooks: DexKit-discovered su path checkers
         new Thread(() -> {
@@ -142,16 +147,39 @@ public class DynamicRootDetectionHook {
                 XposedBridge.hookMethod(method, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                        // Check if querying for suspicious packages
+                        // getPackageInfo / getApplicationInfo style: hide suspicious packages.
                         for (Object arg : param.args) {
                             if (arg instanceof String) {
                                 String pkg = (String) arg;
                                 if (isSuspiciousPackage(pkg)) {
-                                    // Throw NameNotFoundException
                                     throw new android.content.pm.PackageManager.NameNotFoundException(
                                         "Package not found: " + pkg);
                                 }
                             }
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        Object result = param.getResult();
+                        if (!(result instanceof List)) return;
+                        List<?> src = (List<?>) result;
+                        java.util.ArrayList<Object> filtered = null;
+                        for (int i = 0; i < src.size(); i++) {
+                            Object item = src.get(i);
+                            String pkg = extractPackageName(item);
+                            if (pkg != null && isSuspiciousPackage(pkg)) {
+                                if (filtered == null) {
+                                    filtered = new java.util.ArrayList<>(src.size());
+                                    for (int j = 0; j < i; j++) filtered.add(src.get(j));
+                                }
+                                XposedEntry.log("Package query result filtered: " + pkg);
+                            } else if (filtered != null) {
+                                filtered.add(item);
+                            }
+                        }
+                        if (filtered != null) {
+                            param.setResult(filtered);
                         }
                     }
                 });
@@ -162,6 +190,30 @@ public class DynamicRootDetectionHook {
                 XposedEntry.log("Failed to hook package query: " + e.getMessage());
             }
         }
+    }
+
+    private static String extractPackageName(Object item) {
+        if (item == null) return null;
+        try {
+            if (item instanceof android.content.pm.PackageInfo) {
+                return ((android.content.pm.PackageInfo) item).packageName;
+            }
+            if (item instanceof android.content.pm.ApplicationInfo) {
+                return ((android.content.pm.ApplicationInfo) item).packageName;
+            }
+            // ResolveInfo.activityInfo.packageName / serviceInfo / providerInfo
+            for (String field : new String[]{"activityInfo", "serviceInfo", "providerInfo"}) {
+                try {
+                    java.lang.reflect.Field f = item.getClass().getField(field);
+                    Object info = f.get(item);
+                    if (info != null) {
+                        Object pkg = info.getClass().getField("packageName").get(info);
+                        if (pkg instanceof String) return (String) pkg;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static boolean isSuspiciousPath(String path) {
@@ -189,6 +241,8 @@ public class DynamicRootDetectionHook {
             || lower.contains("lsposed") || lower.contains("edxposed")
             || lower.contains("lspatch") || lower.contains("lsplant")
             || lower.contains("vector") || lower.contains("pine") || lower.contains("fpa")
-            || lower.contains("kernelsu");
+            || lower.contains("kernelsu")
+            || lower.contains("bluestacks") || lower.contains("genymotion")
+            || lower.contains("ldplayer") || lower.contains("noxplayer");
     }
 }

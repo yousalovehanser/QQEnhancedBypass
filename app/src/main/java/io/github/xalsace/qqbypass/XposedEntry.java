@@ -36,16 +36,22 @@ public class XposedEntry implements IXposedHookLoadPackage {
         log("Package: " + lpparam.packageName);
         log("Process: " + lpparam.processName);
 
-        // Initialize configuration
+        // Initialize configuration (including persisted strategy mode)
         HookConfig.init(lpparam);
+        log("Hook mode: " + HookConfig.getActiveModeLabel()
+                + " [" + HookConfig.getActiveMode() + "]"
+                + " (dynamic=" + HookConfig.isDynamicEnabled()
+                + ", qq950=" + HookConfig.isQQ950Enabled() + ")");
 
         // Process gate: DexKitBridge.create() parses the whole ~112MB APK. QQ runs
         // several processes (main, :MSF, ...); parsing in every one caused a
         // memory/CPU spike that could get the process killed on cold start (the
         // "1-2s flash-exit"). Only the main process runs DexKit; subprocesses keep
         // the cheap universal framework hooks. main process: processName == packageName.
-        DexKitDetector.setEnabled(isMainProcess);
-        log("DexKit enabled for this process: " + isMainProcess);
+        boolean dexKitEnabled = isMainProcess && HookConfig.isDynamicEnabled();
+        DexKitDetector.setEnabled(dexKitEnabled);
+        log("DexKit enabled for this process: " + dexKitEnabled
+                + " (mainProcess=" + isMainProcess + ", mode=" + HookConfig.getActiveMode() + ")");
 
         // Settings status entry fallback: works immediately on Activity resume
         // and does not depend on DexKit being loadable in LSPatch Integrated.
@@ -64,7 +70,7 @@ public class XposedEntry implements IXposedHookLoadPackage {
 
         // === DexKit Dynamic Detection (Background Thread) ===
         // Scan for obfuscated detection points to avoid version-specific hardcoding
-        if (isMainProcess) new Thread(() -> {
+        if (dexKitEnabled) new Thread(() -> {
             try {
                 log("=== DexKit: Starting dynamic scan ===");
                 Thread.sleep(3000); // Wait for app context

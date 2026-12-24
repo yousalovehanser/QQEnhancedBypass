@@ -3,6 +3,7 @@
 #include <bytehook.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 
 namespace hook_libturingxq {
 
@@ -14,7 +15,8 @@ namespace hook_libturingxq {
 static bool contains_risk(const void* buf, size_t len) {
     if (!buf || len == 0) return false;
     const char* keywords[] = {
-        "riskCheckWup", "DeviceTokenV3", "turingRiskDetect", nullptr
+        "riskCheckWup", "DeviceTokenV3", "turingRiskDetect",
+        "turingmfa", "risk_report", "RiskReport", nullptr
     };
     for (int i = 0; keywords[i]; i++) {
         if (memmem(buf, len, keywords[i], strlen(keywords[i]))) {
@@ -46,11 +48,29 @@ static ssize_t fake_sendto(int sockfd, const void* buf, size_t len, int flags,
     return BYTEHOOK_CALL_PREV(fake_sendto, sockfd, buf, len, flags, dest_addr, addrlen);
 }
 
+// sendmsg 代理：拦截 iovec 中的风控上报
+static ssize_t fake_sendmsg(int sockfd, const struct msghdr* msg, int flags) {
+    BYTEHOOK_STACK_SCOPE();
+
+    if (msg && msg->msg_iov && msg->msg_iovlen > 0) {
+        size_t total = 0;
+        for (size_t i = 0; i < msg->msg_iovlen; i++) {
+            const struct iovec* iov = &msg->msg_iov[i];
+            total += iov->iov_len;
+            if (contains_risk(iov->iov_base, iov->iov_len)) {
+                return (ssize_t)total; // 假装发送成功
+            }
+        }
+    }
+    return BYTEHOOK_CALL_PREV(fake_sendmsg, sockfd, msg, flags);
+}
+
 void install_hooks() {
     LOGI("Installing libturingxq hooks (ByteHook)...");
 
     bytehook_hook_all(nullptr, "send", (void*)fake_send, nullptr, nullptr);
     bytehook_hook_all(nullptr, "sendto", (void*)fake_sendto, nullptr, nullptr);
+    bytehook_hook_all(nullptr, "sendmsg", (void*)fake_sendmsg, nullptr, nullptr);
 
     LOGI("libturingxq hooks installed");
 }

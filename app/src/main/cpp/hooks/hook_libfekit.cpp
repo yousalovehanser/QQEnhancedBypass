@@ -61,8 +61,13 @@ void install_hooks() {
     bytehook_hook_all(nullptr, "system", (void*)fake_system, nullptr, nullptr);
     bytehook_hook_all(nullptr, "popen", (void*)fake_popen, nullptr, nullptr);
 
-    // 字符串匹配：仅对 libfekit.so 作为调用方拦截，避免全局性能损耗
-    bytehook_hook_single("libfekit.so", nullptr, "strstr", (void*)fake_strstr, nullptr, nullptr);
+    // 字符串匹配：仅对检测相关库作为调用方拦截，避免全局性能损耗
+    const char* targets[] = {
+        "libfekit.so", "libturingxq.so", "libturingmfa.so", "libMSFKernel.so", nullptr
+    };
+    for (int i = 0; targets[i]; i++) {
+        bytehook_hook_single(targets[i], nullptr, "strstr", (void*)fake_strstr, nullptr, nullptr);
+    }
 
     LOGI("libfekit hooks installed");
 }

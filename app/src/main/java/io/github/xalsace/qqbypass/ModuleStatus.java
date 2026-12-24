@@ -7,6 +7,7 @@ import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Locale;
 
+import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
 
@@ -90,6 +91,8 @@ public final class ModuleStatus {
         sb.append("进程：").append(processName);
         sb.append(mainProcess ? "（主进程）" : "（子进程）").append('\n');
         sb.append("模块入口：").append(loaded ? "已加载" : "未加载").append('\n');
+        sb.append("策略模式：").append(HookConfig.getActiveModeLabel())
+                .append("（").append(HookConfig.getActiveMode()).append("）\n");
 
         try {
             sb.append("保护等级：").append(UnifiedHookCoordinator.getProtectionLevel()).append('\n');
