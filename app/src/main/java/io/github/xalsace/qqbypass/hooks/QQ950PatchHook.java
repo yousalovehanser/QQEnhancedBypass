@@ -47,6 +47,14 @@ public class QQ950PatchHook {
         hookTuringDID();
     }
 
+    private static int countMethodsNamed(Class<?> clazz, String name) {
+        int count = 0;
+        for (Method m : clazz.getDeclaredMethods()) {
+            if (m.getName().equals(name)) count++;
+        }
+        return count;
+    }
+
     // ==================== Tier 1: void-return, crash-safe ====================
 
     /**
@@ -60,6 +68,7 @@ public class QQ950PatchHook {
         Class<?> clazz = XposedHelpers.findClassIfExists(cls, HookConfig.getClassLoader());
         if (clazz == null) {
             XposedEntry.log("[QQ950] NTKickProcessor not present, skip kick backstop");
+            UnifiedHookCoordinator.recordMetric("qq950.kick", -1);
             return;
         }
         // The kick-clearing method is obfuscated ("b" on 9.3.50) and will be
@@ -88,6 +97,7 @@ public class QQ950PatchHook {
         if (hooked == 0) {
             XposedEntry.log("[QQ950] no kick worker matched signature (void + LogoutReason)");
         }
+        UnifiedHookCoordinator.recordMetric("qq950.kick", hooked);
     }
 
     /**
@@ -96,20 +106,29 @@ public class QQ950PatchHook {
      */
     private static void hookMsfTelemetry() {
         final String cls = "com.tencent.mobileqq.msf.core.MsfCore";
-        if (!HookUtils.classExists(cls)) return;
+        Class<?> clazz = XposedHelpers.findClassIfExists(cls, HookConfig.getClassLoader());
+        if (clazz == null) {
+            UnifiedHookCoordinator.recordMetric("qq950.msf", -1);
+            return;
+        }
         String[] reportMethods = {
             "doReportOnInitComplete", "reportMsfCoreInit",
             "tryReportJobAlive", "tryReportLoadCfgTempFile",
             "tryReportMSFAlive", "tryReportSoLoadUseTxlib"
         };
+        int hooked = 0;
         for (String m : reportMethods) {
+            int found = countMethodsNamed(clazz, m);
+            if (found == 0) continue;
             HookUtils.hookAllMethods(cls, m, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                     p.setResult(null); // all void - crash-safe
                 }
             });
+            hooked += found;
         }
+        UnifiedHookCoordinator.recordMetric("qq950.msf", hooked);
     }
 
     /**
@@ -119,7 +138,10 @@ public class QQ950PatchHook {
     private static void hookTuringWrapper() {
         final String cls = "com.tencent.mobileqq.dt.model.TuringWrapper";
         Class<?> clazz = XposedHelpers.findClassIfExists(cls, HookConfig.getClassLoader());
-        if (clazz == null) return;
+        if (clazz == null) {
+            UnifiedHookCoordinator.recordMetric("qq950.turing", -1);
+            return;
+        }
         // b()/c() are the obfuscated turing-cache writers: both static, void, no
         // args. a() returns AtomicBoolean (state getter) and is left untouched.
         // Match by signature so a version rename of b/c still resolves them.
@@ -140,6 +162,7 @@ public class QQ950PatchHook {
         if (hooked == 0) {
             XposedEntry.log("[QQ950] no TuringWrapper switch matched (static void no-arg)");
         }
+        UnifiedHookCoordinator.recordMetric("qq950.turing", hooked);
     }
 
     /**
@@ -148,14 +171,22 @@ public class QQ950PatchHook {
      */
     private static void hookChannelReport() {
         final String cls = "com.tencent.mobileqq.channel.ChannelManager";
-        if (!HookUtils.classExists(cls)) return;
-        HookUtils.hookAllMethods(cls, "checkMethod", new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
-                p.setResult(null); // void - crash-safe
-                XposedEntry.log("[QQ950] blocked ChannelManager.checkMethod");
-            }
-        });
+        Class<?> clazz = XposedHelpers.findClassIfExists(cls, HookConfig.getClassLoader());
+        if (clazz == null) {
+            UnifiedHookCoordinator.recordMetric("qq950.channel", -1);
+            return;
+        }
+        int found = countMethodsNamed(clazz, "checkMethod");
+        if (found > 0) {
+            HookUtils.hookAllMethods(cls, "checkMethod", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                    p.setResult(null); // void - crash-safe
+                    XposedEntry.log("[QQ950] blocked ChannelManager.checkMethod");
+                }
+            });
+        }
+        UnifiedHookCoordinator.recordMetric("qq950.channel", found);
     }
 
     // ============ Tier 2: object-return risk detection (NPE-caveat) ============
@@ -170,13 +201,22 @@ public class QQ950PatchHook {
      * Both the wxa and xq SDK variants, 3 overloads each.
      */
     private static void hookTuringRiskDetect() {
-        if (!HookConfig.ENABLE_QQ950_RISK_BLOCK) return;
+        if (!HookConfig.ENABLE_QQ950_RISK_BLOCK) {
+            UnifiedHookCoordinator.recordMetric("qq950.risk", 0);
+            return;
+        }
         String[] classes = {
             "com.tencent.tfd.sdk.wxa.TuringRiskService",
             "com.tencent.turingfd.sdk.xq.TuringRiskService"
         };
+        boolean anyClass = false;
+        int hooked = 0;
         for (final String cls : classes) {
-            if (!HookUtils.classExists(cls)) continue;
+            Class<?> clazz = XposedHelpers.findClassIfExists(cls, HookConfig.getClassLoader());
+            if (clazz == null) continue;
+            anyClass = true;
+            int found = countMethodsNamed(clazz, "reqRiskDetectV2");
+            if (found == 0) continue;
             HookUtils.hookAllMethods(cls, "reqRiskDetectV2", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
@@ -184,7 +224,9 @@ public class QQ950PatchHook {
                     XposedEntry.log("[QQ950] blocked reqRiskDetectV2 @ " + cls);
                 }
             });
+            hooked += found;
         }
+        UnifiedHookCoordinator.recordMetric("qq950.risk", anyClass ? hooked : -1);
     }
 
     /**
@@ -192,21 +234,33 @@ public class QQ950PatchHook {
      * getTuringDIDAsync : void. The Turing device id is a fingerprint source.
      */
     private static void hookTuringDID() {
-        if (!HookConfig.ENABLE_QQ950_RISK_BLOCK) return;
+        if (!HookConfig.ENABLE_QQ950_RISK_BLOCK) {
+            UnifiedHookCoordinator.recordMetric("qq950.did", 0);
+            return;
+        }
         String[] classes = {
             "com.tencent.tfd.sdk.wxa.TuringIDService",
             "com.tencent.turingfd.sdk.xq.TuringIDService"
         };
+        String[] methods = {"getTuringDID", "getTuringDIDAsync", "getTuringDIDCached"};
+        boolean anyClass = false;
+        int hooked = 0;
         for (final String cls : classes) {
-            if (!HookUtils.classExists(cls)) continue;
-            for (String m : new String[]{"getTuringDID", "getTuringDIDAsync", "getTuringDIDCached"}) {
+            Class<?> clazz = XposedHelpers.findClassIfExists(cls, HookConfig.getClassLoader());
+            if (clazz == null) continue;
+            anyClass = true;
+            for (final String m : methods) {
+                int found = countMethodsNamed(clazz, m);
+                if (found == 0) continue;
                 HookUtils.hookAllMethods(cls, m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                         p.setResult(null); // Object or void - type-safe
                     }
                 });
+                hooked += found;
             }
         }
+        UnifiedHookCoordinator.recordMetric("qq950.did", anyClass ? hooked : -1);
     }
 }

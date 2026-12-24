@@ -83,6 +83,7 @@ public class DynamicRootDetectionHook {
                     }
                 }
             });
+        UnifiedHookCoordinator.recordMetric("core.file_exists", 1);
     }
 
     /**
@@ -116,7 +117,9 @@ public class DynamicRootDetectionHook {
                 hooked++;
             }
             XposedEntry.log("Universal PackageManager hooks installed: " + hooked);
+            UnifiedHookCoordinator.recordMetric("core.package_manager", hooked);
         } catch (Throwable t) {
+            UnifiedHookCoordinator.recordMetric("core.package_manager", 0);
             XposedEntry.log("Universal PackageManager hooks unavailable: " + t.getMessage());
         }
     }
@@ -164,10 +167,12 @@ public class DynamicRootDetectionHook {
         List<MethodData> suCheckers = DexKitDetector.findSuPathCheckers();
         if (suCheckers.isEmpty()) {
             XposedEntry.log("DynamicRoot: No su path checkers found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.su_path", 0);
             return;
         }
 
         XposedEntry.log("DynamicRoot: Hooking " + suCheckers.size() + " su path checkers");
+        int hooked = 0;
 
         for (MethodData methodData : suCheckers) {
             try {
@@ -193,21 +198,25 @@ public class DynamicRootDetectionHook {
                 });
 
                 XposedEntry.log("Hooked su path checker: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook su checker: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.su_path", hooked);
     }
 
     private static void hookPackageQueries(XC_LoadPackage.LoadPackageParam lpparam) {
         List<MethodData> packageQueries = DexKitDetector.findSuspiciousPackageQueries();
         if (packageQueries.isEmpty()) {
             XposedEntry.log("DynamicRoot: No package queries found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.package_query", 0);
             return;
         }
 
         XposedEntry.log("DynamicRoot: Hooking " + packageQueries.size() + " package queries");
+        int hooked = 0;
 
         for (MethodData methodData : packageQueries) {
             try {
@@ -232,11 +241,13 @@ public class DynamicRootDetectionHook {
                 });
 
                 XposedEntry.log("Hooked package query: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook package query: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.package_query", hooked);
     }
 
     private static String extractPackageName(Object item) {

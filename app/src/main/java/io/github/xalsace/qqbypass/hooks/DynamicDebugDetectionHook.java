@@ -64,6 +64,7 @@ public class DynamicDebugDetectionHook {
                 }
             });
 
+        UnifiedHookCoordinator.recordMetric("core.debug_api", 1);
         // ApplicationInfo.FLAG_DEBUGGABLE check is handled at native layer
     }
 
@@ -102,8 +103,9 @@ public class DynamicDebugDetectionHook {
             XposedEntry.log("DynamicDebug: Found " + debugCheckers.size() + " debug checkers");
             XposedEntry.log("DynamicDebug: Found " + tracerPidReaders.size() + " TracerPid readers");
 
-            hookCheckerList(lpparam, debugCheckers, "Debug");
-            hookCheckerList(lpparam, tracerPidReaders, "TracerPid");
+            int hooked = hookCheckerList(lpparam, debugCheckers, "Debug");
+            hooked += hookCheckerList(lpparam, tracerPidReaders, "TracerPid");
+            UnifiedHookCoordinator.recordMetric("dyn.debug", hooked);
 
         } catch (Throwable e) {
             XposedEntry.log("Failed to hook debug checkers: "
@@ -122,15 +124,17 @@ public class DynamicDebugDetectionHook {
 
             XposedEntry.log("DynamicDebug: Found " + emulatorCheckers.size() + " emulator checkers");
 
-            hookCheckerList(lpparam, emulatorCheckers, "Emulator");
+            int hooked = hookCheckerList(lpparam, emulatorCheckers, "Emulator");
+            UnifiedHookCoordinator.recordMetric("dyn.emulator", hooked);
 
         } catch (Exception e) {
             XposedEntry.log("Failed to hook emulator checkers: " + e.getMessage());
         }
     }
 
-    private static void hookCheckerList(XC_LoadPackage.LoadPackageParam lpparam,
+    private static int hookCheckerList(XC_LoadPackage.LoadPackageParam lpparam,
                                         List<MethodData> checkers, String type) {
+        int hooked = 0;
         for (MethodData methodData : checkers) {
             try {
                 String className = methodData.getClassName();
@@ -172,11 +176,13 @@ public class DynamicDebugDetectionHook {
                 });
 
                 XposedEntry.log("Hooked " + type + " checker: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook " + type + " checker: " + e.getMessage());
             }
         }
+        return hooked;
     }
 
     private static boolean isSuspiciousString(String str) {

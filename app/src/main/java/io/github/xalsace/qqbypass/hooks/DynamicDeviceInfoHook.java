@@ -103,9 +103,10 @@ public class DynamicDeviceInfoHook {
             XposedEntry.log("DynamicDevice: Found " + serialReaders.size() + " Serial readers");
 
             // Hook all discovered readers to monitor cross-validation
-            hookDeviceReaderList(lpparam, imeiReaders, "IMEI");
-            hookDeviceReaderList(lpparam, androidIdReaders, "AndroidID");
-            hookDeviceReaderList(lpparam, serialReaders, "Serial");
+            int hooked = hookDeviceReaderList(lpparam, imeiReaders, "IMEI");
+            hooked += hookDeviceReaderList(lpparam, androidIdReaders, "AndroidID");
+            hooked += hookDeviceReaderList(lpparam, serialReaders, "Serial");
+            UnifiedHookCoordinator.recordMetric("dyn.device", hooked);
 
         } catch (Throwable e) {
             XposedEntry.log("Failed to hook device readers: "
@@ -113,8 +114,9 @@ public class DynamicDeviceInfoHook {
         }
     }
 
-    private static void hookDeviceReaderList(XC_LoadPackage.LoadPackageParam lpparam,
+    private static int hookDeviceReaderList(XC_LoadPackage.LoadPackageParam lpparam,
                                              List<MethodData> readers, String type) {
+        int hooked = 0;
         for (MethodData methodData : readers) {
             try {
                 String className = methodData.getClassName();
@@ -139,11 +141,13 @@ public class DynamicDeviceInfoHook {
                 });
 
                 XposedEntry.log("Hooked " + type + " reader: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook " + type + " reader: " + e.getMessage());
             }
         }
+        return hooked;
     }
 
 }

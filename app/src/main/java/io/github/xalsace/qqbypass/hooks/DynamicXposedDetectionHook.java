@@ -47,10 +47,12 @@ public class DynamicXposedDetectionHook {
         List<MethodData> artDetectors = DexKitDetector.findArtHookDetectors();
         if (artDetectors.isEmpty()) {
             XposedEntry.log("DynamicXposed: No ArtMethod detectors found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.art", 0);
             return;
         }
 
         XposedEntry.log("DynamicXposed: Hooking " + artDetectors.size() + " ArtMethod detectors");
+        int hooked = 0;
 
         for (MethodData methodData : artDetectors) {
             try {
@@ -90,21 +92,25 @@ public class DynamicXposedDetectionHook {
                 });
 
                 XposedEntry.log("Hooked ArtMethod detector: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook ArtMethod detector: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.art", hooked);
     }
 
     private static void hookMapsReaders(XC_LoadPackage.LoadPackageParam lpparam) {
         List<MethodData> mapsReaders = DexKitDetector.findMapsReaders();
         if (mapsReaders.isEmpty()) {
             XposedEntry.log("DynamicXposed: No maps readers found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.maps", 0);
             return;
         }
 
         XposedEntry.log("DynamicXposed: Hooking " + mapsReaders.size() + " /proc/self/maps readers");
+        int hooked = 0;
 
         for (MethodData methodData : mapsReaders) {
             try {
@@ -149,21 +155,25 @@ public class DynamicXposedDetectionHook {
                 });
 
                 XposedEntry.log("Hooked maps reader: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook maps reader: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.maps", hooked);
     }
 
     private static void hookQSecDetectors(XC_LoadPackage.LoadPackageParam lpparam) {
         List<MethodData> qsecDetectors = DexKitDetector.findQSecHookDetectors();
         if (qsecDetectors.isEmpty()) {
             XposedEntry.log("DynamicXposed: No QSec detectors found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.qsec", 0);
             return;
         }
 
         XposedEntry.log("DynamicXposed: Hooking " + qsecDetectors.size() + " QSec hook detectors");
+        int hooked = 0;
 
         for (MethodData methodData : qsecDetectors) {
             try {
@@ -196,11 +206,13 @@ public class DynamicXposedDetectionHook {
                 });
 
                 XposedEntry.log("Hooked QSec detector: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook QSec detector: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.qsec", hooked);
     }
 
     private static String filterMapsContent(String content) {

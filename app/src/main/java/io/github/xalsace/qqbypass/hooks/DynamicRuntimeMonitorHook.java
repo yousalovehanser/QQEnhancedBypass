@@ -81,6 +81,7 @@ public class DynamicRuntimeMonitorHook {
                     }
                 }
             });
+        UnifiedHookCoordinator.recordMetric("core.process_builder", 1);
     }
 
     private static void hookRuntimeExecUniversal() {
@@ -109,7 +110,9 @@ public class DynamicRuntimeMonitorHook {
                 }
             });
             XposedEntry.log("Hooked universal Runtime.exec");
+            UnifiedHookCoordinator.recordMetric("core.runtime_exec", 1);
         } catch (Throwable t) {
+            UnifiedHookCoordinator.recordMetric("core.runtime_exec", 0);
             XposedEntry.log("Failed to hook universal Runtime.exec: " + t.getMessage());
         }
     }
@@ -156,10 +159,12 @@ public class DynamicRuntimeMonitorHook {
         List<MethodData> execCallers = DexKitDetector.findRuntimeExecCallers();
         if (execCallers.isEmpty()) {
             XposedEntry.log("DynamicRuntime: No Runtime.exec callers found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.runtime_exec", 0);
             return;
         }
 
         XposedEntry.log("DynamicRuntime: Hooking " + execCallers.size() + " Runtime.exec callers");
+        int hooked = 0;
 
         for (MethodData methodData : execCallers) {
             try {
@@ -182,21 +187,25 @@ public class DynamicRuntimeMonitorHook {
                 });
 
                 XposedEntry.log("Hooked Runtime.exec caller: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook Runtime.exec caller: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.runtime_exec", hooked);
     }
 
     private static void hookProcessBuilderCallers(XC_LoadPackage.LoadPackageParam lpparam) {
         List<MethodData> pbCallers = DexKitDetector.findProcessBuilderCallers();
         if (pbCallers.isEmpty()) {
             XposedEntry.log("DynamicRuntime: No ProcessBuilder callers found by DexKit");
+            UnifiedHookCoordinator.recordMetric("dyn.process_builder", 0);
             return;
         }
 
         XposedEntry.log("DynamicRuntime: Hooking " + pbCallers.size() + " ProcessBuilder callers");
+        int hooked = 0;
 
         for (MethodData methodData : pbCallers) {
             try {
@@ -218,11 +227,13 @@ public class DynamicRuntimeMonitorHook {
                 });
 
                 XposedEntry.log("Hooked ProcessBuilder caller: " + className + "." + methodName);
+                hooked++;
 
             } catch (Exception e) {
                 XposedEntry.log("Failed to hook ProcessBuilder caller: " + e.getMessage());
             }
         }
+        UnifiedHookCoordinator.recordMetric("dyn.process_builder", hooked);
     }
 
     private static void logCommandArgs(String tag, Object[] args) {

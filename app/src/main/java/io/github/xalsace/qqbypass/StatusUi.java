@@ -290,7 +290,9 @@ public final class StatusUi {
 
     private String protectionText() {
         try {
-            return UnifiedHookCoordinator.getProtectionLevel();
+            return UnifiedHookCoordinator.getProtectionLevel()
+                    + "\n" + UnifiedHookCoordinator.getProtectionBreakdown()
+                    + "\n未覆盖：" + UnifiedHookCoordinator.getProtectionMissing();
         } catch (Throwable t) {
             return "读取失败（" + t.getClass().getSimpleName() + "）";
         }

@@ -96,6 +96,8 @@ public final class ModuleStatus {
 
         try {
             sb.append("保护等级：").append(UnifiedHookCoordinator.getProtectionLevel()).append('\n');
+            sb.append("评分构成：").append(UnifiedHookCoordinator.getProtectionBreakdown()).append('\n');
+            sb.append("未覆盖：").append(UnifiedHookCoordinator.getProtectionMissing()).append('\n');
         } catch (Throwable t) {
             sb.append("保护等级：读取失败（").append(t.getClass().getSimpleName()).append("）\n");
         }

@@ -190,12 +190,12 @@ Java_io_github_xalsace_qqbypass_NativeBypass_getHookStatisticsNative(
         "- fopen intercepts: %d\n"
         "- fgets intercepts: %d\n"
         "- system() blocks: %d\n"
-        "- Protection Level: %s",
+        "- Native Layer: %s",
         g_hooks_installed ? "Yes" : "No",
         g_fopen_intercepts,
         g_fgets_intercepts,
         g_system_blocks,
-        g_hooks_installed ? "Full (80%)" : "Partial (30%)");
+        g_hooks_installed ? "Installed" : "Pending");
 
     return env->NewStringUTF(stats);
 }
