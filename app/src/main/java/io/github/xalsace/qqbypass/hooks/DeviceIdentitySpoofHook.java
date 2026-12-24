@@ -51,6 +51,7 @@ public final class DeviceIdentitySpoofHook {
             return;
         }
         XposedEntry.log("Initializing tablet-style device fingerprint spoof");
+        installCrashGuard(lpparam);
         installWLoginSpoof(lpparam);
         installQimeiSpoof(lpparam);
         installAndroidIdSpoof();
@@ -60,6 +61,46 @@ public final class DeviceIdentitySpoofHook {
         installQSecSocketStatus(lpparam);
         HookConfig.loadPackageParam = lpparam;
         XposedEntry.log("Device fingerprint spoof armed: androidId=" + ANDROID_ID + ", mac=" + MAC);
+    }
+
+    /**
+     * Safety net: if this process dies with an uncaught exception while the
+     * fingerprint spoof is active, persist OFF for the next launch so the user
+     * never gets stuck in a boot loop and can retry after updating the module.
+     */
+    private static void installCrashGuard(final XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            final Thread.UncaughtExceptionHandler previous =
+                    Thread.getDefaultUncaughtExceptionHandler();
+            if (previous instanceof SpoofCrashGuard) return;
+            Thread.setDefaultUncaughtExceptionHandler(new SpoofCrashGuard(previous, lpparam));
+        } catch (Throwable t) {
+            XposedEntry.log("Fingerprint spoof crash guard install failed: " + t);
+        }
+    }
+
+    private static final class SpoofCrashGuard implements Thread.UncaughtExceptionHandler {
+        private final Thread.UncaughtExceptionHandler previous;
+        private final XC_LoadPackage.LoadPackageParam lpparam;
+
+        SpoofCrashGuard(Thread.UncaughtExceptionHandler previous,
+                        XC_LoadPackage.LoadPackageParam lpparam) {
+            this.previous = previous;
+            this.lpparam = lpparam;
+        }
+
+        @Override
+        public void uncaughtException(Thread thread, Throwable throwable) {
+            try {
+                HookConfig.disableFingerprintSpoofForNextStart(lpparam);
+            } catch (Throwable ignored) {}
+            if (previous != null) {
+                previous.uncaughtException(thread, throwable);
+            } else {
+                android.os.Process.killProcess(android.os.Process.myPid());
+                System.exit(10);
+            }
+        }
     }
 
     // ------------------------------------------------------------ wlogin identity

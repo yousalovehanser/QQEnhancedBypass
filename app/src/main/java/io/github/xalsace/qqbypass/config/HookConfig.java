@@ -223,6 +223,28 @@ public class HookConfig {
         return readFingerprintFromFile(contextFingerprintFile(context));
     }
 
+    /** Called from the crash guard: disable fingerprint spoof for the next launch. */
+    public static void disableFingerprintSpoofForNextStart(XC_LoadPackage.LoadPackageParam lpparam) {
+        File file = hostFingerprintFile(lpparam);
+        if (file == null) return;
+        FileOutputStream out = null;
+        try {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            out = new FileOutputStream(file, false);
+            out.write("0".getBytes("UTF-8"));
+            out.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /** Persist fingerprint switch for the next QQ process start. */
     public static boolean saveFingerprintSpoof(Context context, boolean enabled) {
         File file = contextFingerprintFile(context);

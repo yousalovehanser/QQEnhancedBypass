@@ -389,7 +389,8 @@ public final class StatusUi {
 
         TextView hint = new TextView(context);
         hint.setText("开启后替换为固定的一套设备指纹，并联动 PR #5 重建 http.agent；"
-                + "需强停并重启 QQ 生效。关闭后恢复真实设备指纹。");
+                + "需强停并重启 QQ 生效。关闭后恢复真实设备指纹。"
+                + "若开启后发生未捕获闪退，下次启动会自动关闭开关避免循环闪退。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
