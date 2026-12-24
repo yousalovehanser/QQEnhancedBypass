@@ -38,6 +38,7 @@ public class QQ950PatchHook {
 
         // Tier 1: void-return, crash-safe backstops (kick + telemetry + switches)
         hookKickBackstop();
+        hookLoginKickFallbacks();
         hookMsfTelemetry();
         hookTuringWrapper();
         hookChannelReport();
@@ -98,6 +99,74 @@ public class QQ950PatchHook {
             XposedEntry.log("[QQ950] no kick worker matched signature (void + LogoutReason)");
         }
         UnifiedHookCoordinator.recordMetric("qq950.kick", hooked);
+    }
+
+    /**
+     * The other two client-side "kick back to login" paths reported in Issue #2:
+     *  - com.tencent.mobileqq.login.ntlogin.ao.f(int, String): NTLoginTicketManager
+     *    refresh failure (error codes 140022014/15/16 or refreshMethodNeedKick).
+     *  - com.tencent.mobileqq.login.api.impl.UidServiceImpl.kickToLoginPage():
+     *    startRequestUid failure fallback.
+     * Both are void on QQ 9.3.50; only void overloads are blocked so a signature
+     * change cannot trigger an Xposed return-type ClassCastException.
+     */
+    private static void hookLoginKickFallbacks() {
+        final String aoCls = "com.tencent.mobileqq.login.ntlogin.ao";
+        Class<?> ao = XposedHelpers.findClassIfExists(aoCls, HookConfig.getClassLoader());
+        if (ao == null) {
+            XposedEntry.log("[QQ950] ntlogin.ao not present, skip ticket-kick hook");
+            UnifiedHookCoordinator.recordMetric("qq950.ntlogin", -1);
+        } else {
+            int hooked = 0;
+            for (Method m : ao.getDeclaredMethods()) {
+                if (!"f".equals(m.getName())) continue;
+                if (m.getReturnType() != void.class) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length != 2 || pts[0] != int.class || pts[1] != String.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                        Object err = p.args.length > 1 ? p.args[1] : null;
+                        p.setResult(null); // void - crash-safe
+                        XposedEntry.log("[QQ950] blocked ntlogin ticket kick: "
+                                + (err == null ? "(null)" : err));
+                    }
+                });
+                hooked++;
+                XposedEntry.log("[QQ950] hooked ntlogin ticket kick: f(int, String)");
+            }
+            if (hooked == 0) {
+                XposedEntry.log("[QQ950] no void f(int, String) in ntlogin.ao");
+            }
+            UnifiedHookCoordinator.recordMetric("qq950.ntlogin", hooked);
+        }
+
+        final String uidCls = "com.tencent.mobileqq.login.api.impl.UidServiceImpl";
+        Class<?> uid = XposedHelpers.findClassIfExists(uidCls, HookConfig.getClassLoader());
+        if (uid == null) {
+            XposedEntry.log("[QQ950] UidServiceImpl not present, skip uid-kick hook");
+            UnifiedHookCoordinator.recordMetric("qq950.uid_kick", -1);
+            return;
+        }
+        int hooked = 0;
+        for (Method m : uid.getDeclaredMethods()) {
+            if (!"kickToLoginPage".equals(m.getName())) continue;
+            if (m.getReturnType() != void.class) continue;
+            if (m.getParameterTypes().length != 0) continue;
+            XposedBridge.hookMethod(m, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                    p.setResult(null); // void - crash-safe
+                    XposedEntry.log("[QQ950] blocked UidServiceImpl.kickToLoginPage");
+                }
+            });
+            hooked++;
+            XposedEntry.log("[QQ950] hooked UidServiceImpl.kickToLoginPage()");
+        }
+        if (hooked == 0) {
+            XposedEntry.log("[QQ950] no no-arg void kickToLoginPage in UidServiceImpl");
+        }
+        UnifiedHookCoordinator.recordMetric("qq950.uid_kick", hooked);
     }
 
     /**

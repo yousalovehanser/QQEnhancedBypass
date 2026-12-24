@@ -36,8 +36,17 @@ public class NetworkReportHook {
     private static final String[] BLOCK_COMMANDS = {
         "trpc.o3.report",
         "trpc.o3.mobile_security",
+        "trpc.gc_indust.device_report",
         "trpc.ilive_cdn.report",
-        "OidbSvc.0xd79"  // Device report
+        "OidbSvc.0xd79",  // Device report
+        // QSec_Channel report pipeline added in newer QQ (Issue #2).
+        // Return an empty success reply so HighReliabilityReporter does not
+        // keep retrying / caching the payload on disk.
+        "OidbSvcTrpcTcp.0x9c00_0",
+        "OidbSvcTrpcTcp.0x9c01_0",
+        "OidbSvcTrpcTcp.0x9c02_0",
+        "OidbSvcTrpcTcp.0x9c0c_0",
+        "OidbSvcTrpcTcp.0x9cdf_1"
     };
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {

@@ -63,7 +63,8 @@ void install_hooks() {
 
     // 字符串匹配：仅对检测相关库作为调用方拦截，避免全局性能损耗
     const char* targets[] = {
-        "libfekit.so", "libturingxq.so", "libturingmfa.so", "libMSFKernel.so", nullptr
+        "libfekit.so", "libturingxq.so", "libturingmfa.so", "libMSFKernel.so",
+        "libmsfbootV2.so", nullptr
     };
     for (int i = 0; targets[i]; i++) {
         bytehook_hook_single(targets[i], nullptr, "strstr", (void*)fake_strstr, nullptr, nullptr);

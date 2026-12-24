@@ -43,6 +43,13 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 + " (dynamic=" + HookConfig.isDynamicEnabled()
                 + ", qq950=" + HookConfig.isQQ950Enabled() + ")");
 
+        // Always-on device consistency / environment hardening (both strategy modes).
+        try {
+            DeviceConsistencyHook.hook(lpparam);
+        } catch (Throwable t) {
+            log("DeviceConsistencyHook error: " + t.getMessage());
+        }
+
         // Process gate: DexKitBridge.create() parses the whole ~112MB APK. QQ runs
         // several processes (main, :MSF, ...); parsing in every one caused a
         // memory/CPU spike that could get the process killed on cold start (the

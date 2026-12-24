@@ -371,7 +371,7 @@ void install_hooks() {
     // destabilize ART/QQ startup and hides randomized /data/app paths.
     const char* targets[] = {
         "libfekit.so", "libturingxq.so", "libturingmfa.so",
-        "libMSFKernel.so", "libQSec.so", nullptr
+        "libMSFKernel.so", "libQSec.so", "libmsfbootV2.so", nullptr
     };
     const char* symbols[] = {
         "open", "openat", "stat", "lstat", "opendir", "readdir", "memmem", nullptr

@@ -16,7 +16,15 @@ static bool contains_risk(const void* buf, size_t len) {
     if (!buf || len == 0) return false;
     const char* keywords[] = {
         "riskCheckWup", "DeviceTokenV3", "turingRiskDetect",
-        "turingmfa", "risk_report", "RiskReport", nullptr
+        "turingmfa", "risk_report", "RiskReport",
+        // QSec_Channel reporter commands (Issue #2). The command name is embedded
+        // in the request payload, so a payload keyword match drops reports even
+        // when the Java ChannelProxyExt path is bypassed or obfuscated.
+        "OidbSvcTrpcTcp.0x9c00_0", "OidbSvcTrpcTcp.0x9c01_0",
+        "OidbSvcTrpcTcp.0x9c02_0", "OidbSvcTrpcTcp.0x9c0c_0",
+        "OidbSvcTrpcTcp.0x9cdf_1",
+        "QSec_Channel", "HighReliabilityReporter", "AsyncReporter",
+        "trpc.gc_indust.device_report", nullptr
     };
     for (int i = 0; keywords[i]; i++) {
         if (memmem(buf, len, keywords[i], strlen(keywords[i]))) {
@@ -72,7 +80,7 @@ void install_hooks() {
     bytehook_hook_all(nullptr, "sendto", (void*)fake_sendto, nullptr, nullptr);
     const char* targets[] = {
         "libfekit.so", "libturingxq.so", "libturingmfa.so",
-        "libMSFKernel.so", "libQSec.so", nullptr
+        "libMSFKernel.so", "libQSec.so", "libmsfbootV2.so", nullptr
     };
     for (int i = 0; targets[i]; i++) {
         bytehook_hook_single(targets[i], nullptr, "sendmsg",

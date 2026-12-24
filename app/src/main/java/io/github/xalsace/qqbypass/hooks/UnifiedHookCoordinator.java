@@ -306,12 +306,14 @@ public class UnifiedHookCoordinator {
 
         if (HookConfig.isQQ950Enabled()) {
             int qs = 0;
-            qs += qq950GroupScore("qq950.kick", 8, "9.3.50 踢下线拦截", missing);
-            qs += qq950GroupScore("qq950.turing", 5, "TuringWrapper 开关", missing);
-            qs += qq950GroupScore("qq950.msf", 3, "MSF 遥测拦截", missing);
-            qs += qq950GroupScore("qq950.channel", 2, "ChannelManager 检测", missing);
-            qs += qq950GroupScore("qq950.risk", 4, "TuringRisk 风控", missing);
-            qs += qq950GroupScore("qq950.did", 3, "TuringDID 指纹", missing);
+            qs += qq950GroupScore("qq950.kick", 6, "NTKickProcessor 踢下线拦截", missing);
+            qs += qq950GroupScore("qq950.ntlogin", 5, "NT 登录票据踢线拦截", missing);
+            qs += qq950GroupScore("qq950.uid_kick", 4, "UID 失败踢线拦截", missing);
+            qs += qq950GroupScore("qq950.turing", 4, "TuringWrapper 开关", missing);
+            qs += qq950GroupScore("qq950.msf", 2, "MSF 遥测拦截", missing);
+            qs += qq950GroupScore("qq950.channel", 1, "ChannelManager 检测", missing);
+            qs += qq950GroupScore("qq950.risk", 2, "TuringRisk 风控", missing);
+            qs += qq950GroupScore("qq950.did", 1, "TuringDID 指纹", missing);
             strategySum += Math.min(25, qs);
             strategyCount++;
         }
@@ -344,6 +346,8 @@ public class UnifiedHookCoordinator {
         }
         boolean metaCovered = anyInstalled("dyn.debug", "dyn.emulator", "dyn.device")
                 || qq950GroupScore("qq950.kick", 1, "", new LinkedHashSet<>()) > 0
+                || qq950GroupScore("qq950.ntlogin", 1, "", new LinkedHashSet<>()) > 0
+                || qq950GroupScore("qq950.uid_kick", 1, "", new LinkedHashSet<>()) > 0
                 || qq950GroupScore("qq950.risk", 1, "", new LinkedHashSet<>()) > 0
                 || qq950GroupScore("qq950.did", 1, "", new LinkedHashSet<>()) > 0;
         if (metaCovered) {
