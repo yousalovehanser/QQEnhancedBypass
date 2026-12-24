@@ -1,0 +1,278 @@
+package io.github.xalsace.qqbypass;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.ContextThemeWrapper;
+import android.content.ContextWrapper;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import io.github.xalsace.qqbypass.detector.DexKitDetector;
+
+/**
+ * 状态检测界面。沿用 WeChatTablet 的设置 UI 方式：
+ * 全部使用系统控件，LSPatch 集成模式下直接在 QQ 宿主进程里弹 Dialog，
+ * 并用 ContextThemeWrapper 套框架浅色主题，避免 QQ 主题把控件改成它自己的样式。
+ */
+public final class StatusUi {
+
+    private final Context context;
+    private final Dialog dialog;
+
+    private StatusUi(Context context, Dialog dialog) {
+        this.context = context;
+        this.dialog = dialog;
+    }
+
+    public static void show(Context context) {
+        Context base = unwrapActivity(context);
+        if (base == null) base = context;
+        Context themed = new ContextThemeWrapper(base, android.R.style.Theme_DeviceDefault_Light);
+        Dialog dialog = new Dialog(themed, android.R.style.Theme_DeviceDefault_Light);
+        dialog.setTitle("QQEnhancedBypass 状态检测");
+        StatusUi ui = new StatusUi(themed, dialog);
+        dialog.setContentView(ui.build(), new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            DisplayMetrics dm = base.getResources().getDisplayMetrics();
+            window.setLayout((int) (dm.widthPixels * 0.94f), (int) (dm.heightPixels * 0.85f));
+        }
+    }
+
+    private static Activity unwrapActivity(Context context) {
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            Context base = ((ContextWrapper) c).getBaseContext();
+            if (base == null || base == c) break;
+            c = base;
+        }
+        return null;
+    }
+
+    private View build() {
+        ScrollView scroll = new ScrollView(context);
+        scroll.setBackgroundColor(Color.WHITE);
+        scroll.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+        root.setPadding(dp(20), dp(16), dp(20), dp(28));
+        scroll.addView(root, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        root.addView(header());
+
+        section(root, "模块状态");
+        statusRow(root, "模块版本", BuildConfig.VERSION_NAME + "-lspatch-adapt");
+        String host = "";
+        try {
+            host = context.getPackageName();
+        } catch (Throwable ignored) {}
+        statusRow(root, "宿主", host);
+        statusRow(root, "进程", ModuleStatus.getProcessName()
+                + (ModuleStatus.isMainProcess() ? "（主进程）" : "（子进程）"));
+        statusRow(root, "模块入口", ModuleStatus.isLoaded() ? "已加载" : "未加载");
+        statusRow(root, "保护等级", protectionText());
+        statusRow(root, "DexKit", dexKitText());
+        statusRow(root, "Native", nativeText());
+        String entry = ModuleStatus.getEntryStatus();
+        String detail = ModuleStatus.getEntryDetail();
+        statusRow(root, "设置入口", entry
+                + (detail == null || detail.isEmpty() ? "" : "（" + detail + "）"));
+
+        section(root, "最近日志");
+        root.addView(logView());
+
+        LinearLayout buttonRow = new LinearLayout(context);
+        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
+        buttonRow.setPadding(0, dp(12), 0, dp(6));
+        buttonRow.addView(smallButton("复制状态", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyStatus();
+            }
+        }));
+        buttonRow.addView(smallButton("刷新", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Context base = unwrapActivity(context);
+                dialog.dismiss();
+                show(base != null ? base : context);
+            }
+        }));
+        root.addView(buttonRow);
+
+        root.addView(primaryButton("关闭", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        }));
+
+        TextView note = new TextView(context);
+        note.setText("LSPatch 集成模式下直接在 QQ 宿主进程内显示状态，不依赖模块 App。\n"
+                + "“状态检测”入口由 QQ 设置列表原生注入，失败时才会在设置页显示悬浮按钮。");
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        note.setTextColor(Color.parseColor("#757575"));
+        note.setPadding(0, dp(18), 0, 0);
+        note.setLineSpacing(dp(3), 1f);
+        root.addView(note);
+
+        return scroll;
+    }
+
+    private TextView header() {
+        TextView v = new TextView(context);
+        v.setText("QQEnhancedBypass " + BuildConfig.VERSION_NAME + "\n"
+                + BuildConfig.APPLICATION_ID);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        v.setTextColor(Color.parseColor("#757575"));
+        v.setPadding(0, 0, 0, dp(8));
+        return v;
+    }
+
+    private void section(LinearLayout root, String title) {
+        TextView v = new TextView(context);
+        v.setText(title);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        v.setTextColor(Color.parseColor("#111111"));
+        v.setTypeface(v.getTypeface(), Typeface.BOLD);
+        v.setPadding(0, dp(20), 0, dp(6));
+        root.addView(v);
+    }
+
+    private void statusRow(LinearLayout root, String label, String value) {
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(8), 0, dp(8));
+
+        TextView labelView = new TextView(context);
+        labelView.setText(label);
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        labelView.setTextColor(Color.parseColor("#757575"));
+        box.addView(labelView);
+
+        TextView valueView = new TextView(context);
+        valueView.setText(value == null ? "" : value);
+        valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        valueView.setTextColor(Color.parseColor("#111111"));
+        valueView.setTextIsSelectable(true);
+        valueView.setPadding(0, dp(3), 0, 0);
+        valueView.setLineSpacing(dp(2), 1f);
+        box.addView(valueView);
+
+        root.addView(box);
+    }
+
+    private TextView logView() {
+        TextView log = new TextView(context);
+        log.setText(ModuleStatus.getLogsText());
+        log.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        log.setTypeface(Typeface.MONOSPACE);
+        log.setTextColor(Color.parseColor("#222222"));
+        log.setTextIsSelectable(true);
+        log.setLineSpacing(dp(2), 1f);
+        log.setPadding(dp(10), dp(10), dp(10), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#F5F5F5"));
+        bg.setCornerRadius(dp(8));
+        log.setBackground(bg);
+        return log;
+    }
+
+    private Button smallButton(String text, View.OnClickListener listener) {
+        Button b = new Button(context);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        b.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button primaryButton(String text, View.OnClickListener listener) {
+        Button b = new Button(context);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        b.setOnClickListener(listener);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setPadding(0, dp(10), 0, dp(10));
+        return b;
+    }
+
+    private void copyStatus() {
+        try {
+            String text = ModuleStatus.buildStatusText(context);
+            ClipboardManager cm = (ClipboardManager) context.getSystemService(
+                    Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("QQEnhancedBypass status", text));
+            }
+            Toast.makeText(context, "已复制状态", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            XposedEntry.logError("QQSettingEntry copy status failed", t);
+            Toast.makeText(context, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String protectionText() {
+        try {
+            return UnifiedHookCoordinator.getProtectionLevel();
+        } catch (Throwable t) {
+            return "读取失败（" + t.getClass().getSimpleName() + "）";
+        }
+    }
+
+    private String dexKitText() {
+        try {
+            return (DexKitDetector.isEnabled() ? "已启用" : "未启用")
+                    + (DexKitDetector.isReady() ? " / 已就绪" : " / 未就绪");
+        } catch (Throwable t) {
+            return "读取失败（" + t.getClass().getSimpleName() + "）";
+        }
+    }
+
+    private String nativeText() {
+        try {
+            boolean libLoaded = NativeBypass.isLibraryLoaded();
+            StringBuilder sb = new StringBuilder();
+            sb.append(libLoaded ? "库已加载" : "库未加载");
+            if (libLoaded) {
+                sb.append(" / Hook ").append(NativeBypass.isHooksInstalled() ? "已安装" : "未安装");
+                String status = NativeBypass.getHookStatus();
+                if (status != null && !status.isEmpty()) {
+                    sb.append(" / ").append(status);
+                }
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "读取失败（" + t.getClass().getSimpleName() + "）";
+        }
+    }
+
+    private int dp(int value) {
+        return (int) (value * context.getResources().getDisplayMetrics().density + 0.5f);
+    }
+}

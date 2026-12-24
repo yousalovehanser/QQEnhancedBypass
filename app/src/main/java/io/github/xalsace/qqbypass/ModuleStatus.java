@@ -15,7 +15,6 @@ import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
  * Keeps the last log lines so loading/hook failures can be inspected without adb.
  */
 public final class ModuleStatus {
-    private static final String MODULE_VERSION = "1.0.10";
     private static final int MAX_LOGS = 80;
     private static final ArrayDeque<String> LOGS = new ArrayDeque<>();
     private static final SimpleDateFormat TIME_FORMAT =
@@ -57,10 +56,34 @@ public final class ModuleStatus {
         return sb.toString();
     }
 
+    public static String getVersion() {
+        return BuildConfig.VERSION_NAME;
+    }
+
+    public static String getProcessName() {
+        return processName;
+    }
+
+    public static boolean isMainProcess() {
+        return mainProcess;
+    }
+
+    public static boolean isLoaded() {
+        return loaded;
+    }
+
+    public static String getEntryStatus() {
+        return entryStatus;
+    }
+
+    public static String getEntryDetail() {
+        return entryDetail;
+    }
+
     public static String buildStatusText(Context context) {
         StringBuilder sb = new StringBuilder();
         sb.append("QQEnhancedBypass 模块状态\n");
-        sb.append("模块版本：").append(MODULE_VERSION).append("-lspatch-adapt\n");
+        sb.append("模块版本：").append(BuildConfig.VERSION_NAME).append("-lspatch-adapt\n");
         try {
             sb.append("宿主：").append(context.getPackageName()).append('\n');
         } catch (Throwable ignored) {}

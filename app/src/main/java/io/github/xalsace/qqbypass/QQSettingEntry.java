@@ -52,7 +52,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public final class QQSettingEntry {
     private static final String GROUP_TITLE = "QQ增强";
-    private static final String ITEM_TITLE = "模块状态";
+    private static final String ITEM_TITLE = "状态检测";
     private static final int ITEM_ORDER = 10;
     private static final String OVERLAY_TAG = "qeb_status_entry";
 
@@ -284,7 +284,7 @@ public final class QQSettingEntry {
         out.add(out.size() > 1 ? 1 : out.size(), group);
         param.setResult(out);
         injectedOk = true;
-        ModuleStatus.setEntryStatus("已注入", "QQ设置 -> QQ增强 -> 模块状态");
+        ModuleStatus.setEntryStatus("已注入", "QQ设置 -> QQ增强 -> 状态检测");
         XposedEntry.log("QQSettingEntry: settings entry injected, groups "
                 + groups.size() + " -> " + out.size());
     }
@@ -321,20 +321,26 @@ public final class QQSettingEntry {
             return null;
         }
 
-        Object proxy = clickProxy(loader, context);
         for (Object sample : samples) {
             Class<?> cls = sample.getClass();
+            Method setter = findClickSetter(cls);
+            if (setter == null) {
+                XposedEntry.log("QQSettingEntry: " + cls.getSimpleName()
+                        + " no click callback setter");
+                continue;
+            }
+            Class<?> callbackType = setter.getParameterTypes()[0];
+            Object proxy = clickProxy(loader, context, callbackType);
+            if (proxy == null) {
+                XposedEntry.log("QQSettingEntry: " + cls.getSimpleName()
+                        + " callback is not an interface: " + callbackType.getName());
+                continue;
+            }
             int icon = iconRes(context, sample);
             Object item = instantiate(cls, context, ITEM_ORDER, ITEM_TITLE, icon, proxy, null);
             if (item == null) {
                 XposedEntry.log("QQSettingEntry: construct item " + cls.getSimpleName()
                         + " failed, ctors=" + ctorSummary(cls));
-                continue;
-            }
-            Method setter = findClickSetter(cls);
-            if (setter == null) {
-                XposedEntry.log("QQSettingEntry: " + cls.getSimpleName()
-                        + " no Function0 setter");
                 continue;
             }
             try {
@@ -346,7 +352,8 @@ public final class QQSettingEntry {
                 continue;
             }
             XposedEntry.log("QQSettingEntry: item built from " + cls.getSimpleName()
-                    + ", clickSetter=" + setter.getName());
+                    + ", clickSetter=" + setter.getName()
+                    + "(" + callbackType.getSimpleName() + ")");
             return item;
         }
         return null;
@@ -414,7 +421,7 @@ public final class QQSettingEntry {
                     intIdx++;
                 } else if (t == boolean.class || t == Boolean.class) {
                     args[i] = false;
-                } else if (proxy != null && "kotlin.jvm.functions.Function0".equals(t.getName())) {
+                } else if (proxy != null && t.isInterface() && t.isInstance(proxy)) {
                     args[i] = proxy;
                 } else if (list != null && (List.class.isAssignableFrom(t)
                         || Collection.class.isAssignableFrom(t))) {
@@ -485,56 +492,92 @@ public final class QQSettingEntry {
         for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
             for (Method m : c.getDeclaredMethods()) {
                 if (m.getParameterCount() != 1) continue;
+                if (Modifier.isStatic(m.getModifiers())) continue;
                 Class<?> p = m.getParameterTypes()[0];
-                if (!p.isInterface()) continue;
-                String n = p.getName();
-                if ("kotlin.jvm.functions.Function0".equals(n)
-                        || "kotlin.jvm.functions.Function1".equals(n)
-                        || n.endsWith("OnClickListener")) {
-                    m.setAccessible(true);
-                    cands.add(m);
-                }
+                if (!p.isInterface() || !isClickCallback(p)) continue;
+                m.setAccessible(true);
+                cands.add(m);
             }
         }
         if (cands.isEmpty()) return null;
+        Method best = null;
+        int bestScore = -1;
         for (Method m : cands) {
-            if (m.getName().toLowerCase().contains("click")) return m;
+            int score = 0;
+            if (m.getName().toLowerCase().contains("click")) score += 4;
+            Class<?> p = m.getParameterTypes()[0];
+            for (Method im : p.getMethods()) {
+                if ("onClick".equals(im.getName())) score += 2;
+                if ("invoke".equals(im.getName())) {
+                    score += (im.getParameterCount() == 0 ? 3 : 1);
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = m;
+            }
         }
-        return cands.get(0);
+        return best;
     }
 
-    private static Object clickProxy(ClassLoader loader, final Context context) {
+    private static boolean isClickCallback(Class<?> iface) {
+        if (iface == null || !iface.isInterface()) return false;
+        for (Method m : iface.getMethods()) {
+            String n = m.getName();
+            if ("invoke".equals(n) || "onClick".equals(n)) return true;
+        }
+        String n = iface.getName();
+        return n.endsWith("OnClickListener") || n.contains("Function");
+    }
+
+    private static Object clickProxy(ClassLoader loader, final Context context,
+                                     final Class<?> callbackType) {
+        if (callbackType == null || !callbackType.isInterface()) return null;
         List<Class<?>> ifaces = new ArrayList<Class<?>>();
-        try {
-            ifaces.add(Class.forName("kotlin.jvm.functions.Function0", false, loader));
-        } catch (Throwable ignored) {}
-        ifaces.add(View.OnClickListener.class);
-        final Object unit = kotlinUnit(context);
-        return Proxy.newProxyInstance(loader, ifaces.toArray(new Class<?>[0]),
+        ifaces.add(callbackType);
+        if (callbackType != View.OnClickListener.class
+                && View.OnClickListener.class.isInterface()) {
+            ifaces.add(View.OnClickListener.class);
+        }
+        final ClassLoader cl = loader != null ? loader : QQSettingEntry.class.getClassLoader();
+        return Proxy.newProxyInstance(cl, ifaces.toArray(new Class<?>[0]),
                 new InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) {
                         String name = method.getName();
                         if ("invoke".equals(name) || "onClick".equals(name)) {
-                            XposedEntry.log("QQSettingEntry: settings entry clicked -> show status");
+                            XposedEntry.log("QQSettingEntry: status entry clicked ("
+                                    + callbackType.getSimpleName() + "." + name + ")");
                             showStatusDialog(context);
-                            return unit;
+                            return defaultValue(method.getReturnType(), cl);
                         }
                         if ("toString".equals(name)) return "QQEnhancedBypassEntry";
                         if ("hashCode".equals(name)) return System.identityHashCode(proxy);
                         if ("equals".equals(name)) {
                             return args != null && args.length > 0 && proxy == args[0];
                         }
-                        return unit;
+                        return defaultValue(method.getReturnType(), cl);
                     }
                 });
     }
 
-    private static Object kotlinUnit(Context context) {
+    private static Object defaultValue(Class<?> type, ClassLoader loader) {
+        if (type == void.class) return null;
+        if (type == boolean.class || type == Boolean.class) return false;
+        if (type == int.class || type == Integer.class) return 0;
+        if (type == long.class || type == Long.class) return 0L;
+        if (type == float.class || type == Float.class) return 0f;
+        if (type == double.class || type == Double.class) return 0.0;
+        if (type == short.class || type == Short.class) return (short) 0;
+        if (type == byte.class || type == Byte.class) return (byte) 0;
+        if (type == char.class || type == Character.class) return '\u0000';
+        return kotlinUnit(loader);
+    }
+
+    private static Object kotlinUnit(ClassLoader loader) {
         try {
-            ClassLoader loader = context.getClassLoader();
-            if (loader == null) loader = QQSettingEntry.class.getClassLoader();
-            Class<?> unitClass = Class.forName("kotlin.Unit", false, loader);
+            ClassLoader cl = loader != null ? loader : QQSettingEntry.class.getClassLoader();
+            Class<?> unitClass = Class.forName("kotlin.Unit", false, cl);
             return unitClass.getField("INSTANCE").get(null);
         } catch (Throwable ignored) {
             return null;
@@ -657,6 +700,7 @@ public final class QQSettingEntry {
 
     private static boolean looksLikeSettings(Activity activity) {
         String lower = activity.getClass().getName().toLowerCase();
+        if (lower.contains("splash")) return false;
         if (lower.contains("setting") && !lower.contains("settingme")) return true;
         return hasSettingsTitle(activity);
     }
@@ -708,8 +752,8 @@ public final class QQSettingEntry {
             int padV = Math.round(9 * density);
             TextView chip = new TextView(activity);
             chip.setTag(OVERLAY_TAG);
-            chip.setText("⚙ 模块状态");
-            chip.setContentDescription("QQEnhancedBypass 模块状态");
+            chip.setText("⚙ 状态检测");
+            chip.setContentDescription("QQEnhancedBypass 状态检测");
             chip.setTextColor(Color.WHITE);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             chip.setPadding(padH, padV, padH, padV);
@@ -751,44 +795,17 @@ public final class QQSettingEntry {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
-                final String text = ModuleStatus.buildStatusText(context);
                 try {
-                    AlertDialog.Builder builder = new AlertDialog.Builder(context);
-                    builder.setTitle("QQEnhancedBypass 状态");
-
-                    ScrollView scrollView = new ScrollView(context);
-                    TextView textView = new TextView(context);
-                    float density = context.getResources().getDisplayMetrics().density;
-                    int padH = Math.round(18 * density);
-                    int padV = Math.round(8 * density);
-                    textView.setPadding(padH, padV, padH, padV);
-                    textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-                    textView.setTypeface(Typeface.MONOSPACE);
-                    textView.setTextIsSelectable(true);
-                    textView.setText(text);
-                    scrollView.addView(textView, new ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT));
-                    builder.setView(scrollView);
-                    builder.setPositiveButton("关闭", null);
-                    builder.setNeutralButton("复制状态", (dialog, which) -> {
-                        try {
-                            ClipboardManager cm = (ClipboardManager)
-                                    context.getSystemService(Context.CLIPBOARD_SERVICE);
-                            if (cm != null) {
-                                cm.setPrimaryClip(ClipData.newPlainText(
-                                        "QQEnhancedBypass status", text));
-                            }
-                        } catch (Throwable ignored) {}
-                    });
-                    builder.show();
+                    StatusUi.show(context);
                 } catch (Throwable t) {
                     XposedEntry.logError("QQSettingEntry dialog failed", t);
                     try {
-                        Toast.makeText(context, text, Toast.LENGTH_LONG).show();
+                        Toast.makeText(context, ModuleStatus.buildStatusText(context),
+                                Toast.LENGTH_LONG).show();
                     } catch (Throwable ignored) {}
                 }
             }
         });
     }
+
 }

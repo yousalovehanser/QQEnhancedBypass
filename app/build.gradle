@@ -28,8 +28,8 @@ android {
         applicationId "io.github.xalsace.qqbypass"
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName "1.0.12"
+        versionCode 5
+        versionName "1.0.13"
 
         externalNativeBuild {
             cmake {
@@ -52,6 +52,7 @@ android {
     // 启用 prefab，让 CMake 能通过 find_package 找到 ByteHook 的预编译库
     buildFeatures {
         prefab true
+        buildConfig true
     }
 
     buildTypes {

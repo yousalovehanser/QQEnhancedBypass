@@ -32,7 +32,7 @@ public class XposedEntry implements IXposedHookLoadPackage {
         boolean isMainProcess = lpparam.packageName.equals(lpparam.processName);
         ModuleStatus.markLoaded(lpparam.processName, isMainProcess);
 
-        log("=== QQ Enhanced Bypass v2.0 ===");
+        log("=== QQ Enhanced Bypass v" + BuildConfig.VERSION_NAME + " ===");
         log("Package: " + lpparam.packageName);
         log("Process: " + lpparam.processName);
 
