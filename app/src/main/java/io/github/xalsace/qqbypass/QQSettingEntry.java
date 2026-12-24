@@ -78,19 +78,27 @@ public final class QQSettingEntry {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             try {
-                                if (param.args == null || param.args.length == 0
-                                        || !(param.args[0] instanceof Activity)) return;
-                                Activity activity = (Activity) param.args[0];
-                                String cls = activity.getClass().getName();
-                                if (!cls.startsWith("com.tencent.mobileqq")) return;
-                                String lower = cls.toLowerCase();
-                                if (!lower.contains("setting") && !lower.contains("preference")) return;
-                                addOverlayEntry(activity);
+                                if (param.args == null || param.args.length == 0) return;
+                                handleResumedActivity(param.args[0]);
                             } catch (Throwable t) {
                                 XposedEntry.log("QQSettingEntry: fallback resume error: " + t);
                             }
                         }
                     });
+            try {
+                XposedBridge.hookAllMethods(Activity.class, "onResume", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            handleResumedActivity(param.thisObject);
+                        } catch (Throwable t) {
+                            XposedEntry.log("QQSettingEntry: fallback onResume error: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedEntry.log("QQSettingEntry: hook Activity.onResume failed: " + t);
+            }
             ModuleStatus.setEntryStatus("已挂载", "设置页悬浮入口已启用（打开 QQ 设置可见）");
             XposedEntry.log("QQSettingEntry: activity fallback hooked");
         } catch (Throwable t) {
@@ -98,6 +106,16 @@ public final class QQSettingEntry {
                     t.getClass().getSimpleName() + ": " + t.getMessage());
             XposedEntry.logError("QQSettingEntry activity fallback failed", t);
         }
+    }
+
+    private static void handleResumedActivity(Object obj) {
+        if (!(obj instanceof Activity)) return;
+        Activity activity = (Activity) obj;
+        String cls = activity.getClass().getName();
+        if (!cls.startsWith("com.tencent.mobileqq")) return;
+        String lower = cls.toLowerCase();
+        if (!lower.contains("setting") && !lower.contains("preference")) return;
+        addOverlayEntry(activity);
     }
 
     private static void addOverlayEntry(final Activity activity) {
