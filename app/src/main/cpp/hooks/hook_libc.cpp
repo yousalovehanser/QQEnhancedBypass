@@ -393,3 +393,5 @@ void install_hooks() {
     LOGI("libc hooks installed (single-lib open/openat/stat/lstat/opendir/readdir/memmem)");
 }
 
+
+} // namespace hook_libc
