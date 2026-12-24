@@ -416,9 +416,9 @@ public final class StatusUi {
         root.addView(fpRow);
 
         TextView hint = new TextView(context);
-        hint.setText("「随机生成一套指纹」会重新生成 GUID / android_id / MAC / Qimei 并保存，"
+        hint.setText("「随机生成一套指纹」会重新生成 GUID / android_id / MAC / Qimei 并直接开启指纹修改，"
                 + "对应 WeChatTablet 的一键随机；首次开启也会自动随机一套，不会使用多人共用的固定值。"
-                + "开启指纹修改并强停重启 QQ 后生效；关闭后恢复真实设备指纹。"
+                + "需强停并重启 QQ 生效；关闭后恢复真实设备指纹。"
                 + "若开启后发生未捕获闪退，下次启动会自动关闭开关避免循环闪退。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
@@ -455,7 +455,11 @@ public final class StatusUi {
             Toast.makeText(context, "保存随机指纹失败", Toast.LENGTH_SHORT).show();
             return;
         }
-        Toast.makeText(context, "已随机生成一套指纹并保存，开启指纹修改并强停重启 QQ 后生效",
+        if (!HookConfig.saveFingerprintSpoof(context, true)) {
+            Toast.makeText(context, "保存设备指纹开关失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, "已随机生成一套指纹并开启指纹修改，请强停并重启 QQ 生效",
                 Toast.LENGTH_LONG).show();
         reopen();
     }
