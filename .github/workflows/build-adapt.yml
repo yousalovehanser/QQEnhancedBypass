@@ -35,10 +35,23 @@ jobs:
         with:
           gradle-version: '8.0.2'
 
-      - name: Generate signing key
+      - name: Restore fixed signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -storepass android -keypass android -alias release -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=QQEnhancedBypass"
-          printf 'storeFile=%s\nstorePassword=android\nkeyAlias=release\nkeyPassword=android\n' "$RUNNER_TEMP/release.keystore" > keystore.properties
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing; refusing to build with an ephemeral signature"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/release.keystore" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
+          echo "Using fixed signing keystore (alias: $KEY_ALIAS)"
 
       - name: Build release APK
         run: gradle :app:assembleRelease --no-daemon --stacktrace
