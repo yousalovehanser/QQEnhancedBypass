@@ -236,6 +236,7 @@ public class DynamicXposedDetectionHook {
             || lower.contains("/data/adb") || lower.contains("shamiko")
             // Filter our own module
             || lower.contains("xalsace") || lower.contains("bypass")
+            || lower.contains("lspatch") || lower.contains("lsplant") || lower.contains("vector") || lower.contains("pine") || lower.contains("fpa")
             || lower.contains("libnative-bypass.so");
     }
 }
