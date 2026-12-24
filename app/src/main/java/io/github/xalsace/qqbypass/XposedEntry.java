@@ -29,6 +29,9 @@ public class XposedEntry implements IXposedHookLoadPackage {
             return;
         }
 
+        boolean isMainProcess = lpparam.packageName.equals(lpparam.processName);
+        ModuleStatus.markLoaded(lpparam.processName, isMainProcess);
+
         log("=== QQ Enhanced Bypass v2.0 ===");
         log("Package: " + lpparam.packageName);
         log("Process: " + lpparam.processName);
@@ -41,7 +44,6 @@ public class XposedEntry implements IXposedHookLoadPackage {
         // memory/CPU spike that could get the process killed on cold start (the
         // "1-2s flash-exit"). Only the main process runs DexKit; subprocesses keep
         // the cheap universal framework hooks. main process: processName == packageName.
-        boolean isMainProcess = lpparam.packageName.equals(lpparam.processName);
         DexKitDetector.setEnabled(isMainProcess);
         log("DexKit enabled for this process: " + isMainProcess);
 
@@ -60,6 +62,11 @@ public class XposedEntry implements IXposedHookLoadPackage {
 
                 if (context != null) {
                     DexKitDetector.init(context);
+                    try {
+                        QQSettingEntry.install(lpparam, context);
+                    } catch (Throwable t) {
+                        log("QQSettingEntry install error: " + t.getMessage());
+                    }
 
                     // Scan all detection points
                     log("DexKit: Scanning Runtime.exec callers...");
@@ -153,10 +160,13 @@ public class XposedEntry implements IXposedHookLoadPackage {
     }
 
     public static void log(String message) {
+        ModuleStatus.addLog(message);
         Log.i(TAG, message);
     }
 
     public static void logError(String message, Throwable t) {
+        ModuleStatus.addLog("ERROR: " + message
+                + (t != null ? ": " + t.getMessage() : ""));
         Log.e(TAG, message, t);
     }
 }

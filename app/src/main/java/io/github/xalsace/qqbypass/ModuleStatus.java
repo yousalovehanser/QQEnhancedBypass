@@ -1,0 +1,108 @@
+package io.github.xalsace.qqbypass;
+
+import android.content.Context;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.Date;
+import java.util.Locale;
+
+import io.github.xalsace.qqbypass.detector.DexKitDetector;
+import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
+
+/**
+ * In-memory module state used by the QQ settings status entry.
+ * Keeps the last log lines so loading/hook failures can be inspected without adb.
+ */
+public final class ModuleStatus {
+    private static final String MODULE_VERSION = "1.0.10";
+    private static final int MAX_LOGS = 80;
+    private static final ArrayDeque<String> LOGS = new ArrayDeque<>();
+    private static final SimpleDateFormat TIME_FORMAT =
+            new SimpleDateFormat("HH:mm:ss", Locale.US);
+
+    private static volatile boolean loaded;
+    private static volatile boolean mainProcess;
+    private static volatile String processName = "";
+    private static volatile String entryStatus = "未注入";
+    private static volatile String entryDetail = "";
+
+    private ModuleStatus() {}
+
+    public static void markLoaded(String process, boolean isMain) {
+        processName = process == null ? "" : process;
+        mainProcess = isMain;
+        loaded = true;
+    }
+
+    public static synchronized void addLog(String message) {
+        String line = TIME_FORMAT.format(new Date()) + " " + (message == null ? "" : message);
+        LOGS.addLast(line);
+        while (LOGS.size() > MAX_LOGS) {
+            LOGS.removeFirst();
+        }
+    }
+
+    public static void setEntryStatus(String status, String detail) {
+        entryStatus = status == null ? "" : status;
+        entryDetail = detail == null ? "" : detail;
+    }
+
+    public static synchronized String getLogsText() {
+        if (LOGS.isEmpty()) return "(暂无日志)";
+        StringBuilder sb = new StringBuilder();
+        for (String line : LOGS) {
+            sb.append(line).append('\n');
+        }
+        return sb.toString();
+    }
+
+    public static String buildStatusText(Context context) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("QQEnhancedBypass 模块状态\n");
+        sb.append("模块版本：").append(MODULE_VERSION).append("-lspatch-adapt\n");
+        try {
+            sb.append("宿主：").append(context.getPackageName()).append('\n');
+        } catch (Throwable ignored) {}
+        sb.append("进程：").append(processName);
+        sb.append(mainProcess ? "（主进程）" : "（子进程）").append('\n');
+        sb.append("模块入口：").append(loaded ? "已加载" : "未加载").append('\n');
+
+        try {
+            sb.append("保护等级：").append(UnifiedHookCoordinator.getProtectionLevel()).append('\n');
+        } catch (Throwable t) {
+            sb.append("保护等级：读取失败（").append(t.getClass().getSimpleName()).append("）\n");
+        }
+
+        try {
+            sb.append("DexKit：").append(DexKitDetector.isEnabled() ? "已启用" : "未启用");
+            sb.append(DexKitDetector.isReady() ? " / 已就绪" : " / 未就绪").append('\n');
+        } catch (Throwable t) {
+            sb.append("DexKit：读取失败（").append(t.getClass().getSimpleName()).append("）\n");
+        }
+
+        try {
+            boolean libLoaded = NativeBypass.isLibraryLoaded();
+            sb.append("Native：").append(libLoaded ? "库已加载" : "库未加载");
+            if (libLoaded) {
+                sb.append(" / Hook ").append(NativeBypass.isHooksInstalled() ? "已安装" : "未安装");
+                String status = NativeBypass.getHookStatus();
+                if (status != null && !status.isEmpty()) {
+                    sb.append(" / ").append(status);
+                }
+            }
+            sb.append('\n');
+        } catch (Throwable t) {
+            sb.append("Native：读取失败（").append(t.getClass().getSimpleName()).append("）\n");
+        }
+
+        sb.append("设置入口：").append(entryStatus);
+        if (!entryDetail.isEmpty()) {
+            sb.append("（").append(entryDetail).append("）");
+        }
+        sb.append('\n');
+        sb.append("\n---- 最近日志 ----\n");
+        sb.append(getLogsText());
+        return sb.toString();
+    }
+}
