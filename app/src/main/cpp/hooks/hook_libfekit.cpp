@@ -42,7 +42,7 @@ static char* fake_strstr(const char* haystack, const char* needle) {
     char* result = BYTEHOOK_CALL_PREV(fake_strstr, haystack, needle);
     if (result && needle) {
         const char* sensitive[] = {
-            "lsposed", "xposed", "riru", "zygisk", "magisk", "frida", "KSU", nullptr
+            "lspatch", "lsposed", "xposed", "riru", "zygisk", "magisk", "frida", "KSU", "lsplant", "vector", "pine", "fpa", nullptr
         };
         for (int i = 0; sensitive[i]; i++) {
             if (strcmp(needle, sensitive[i]) == 0) {
