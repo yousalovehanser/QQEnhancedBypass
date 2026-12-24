@@ -23,6 +23,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -56,43 +57,63 @@ public final class QQSettingEntry {
             installed = true;
         }
         try {
-            String providerName = null;
-            String itemName = null;
+            List<String> providerCandidates = new ArrayList<>();
+            List<String> itemCandidates = new ArrayList<>();
             DexKitBridge bridge = DexKitDetector.isReady() ? DexKitDetector.getBridge() : null;
             if (bridge != null) {
-                providerName = findProvider(bridge);
-                itemName = findItem(bridge);
+                providerCandidates.addAll(findProviders(bridge));
+                itemCandidates.addAll(findItems(bridge));
             }
-            if (providerName == null) {
-                providerName = findKnownProvider(lpparam.classLoader);
-            }
-            if (itemName == null) {
-                itemName = findKnownItem(lpparam.classLoader);
-            }
-            if (providerName == null || itemName == null) {
-                String detail = "provider=" + providerName + ", item=" + itemName;
-                ModuleStatus.setEntryStatus("未注入", detail);
-                XposedEntry.log("QQSettingEntry: setting classes not found (" + detail + ")");
-                return;
+            Collections.addAll(providerCandidates,
+                    "com.tencent.mobileqq.setting.main.NewSettingConfigProvider",
+                    "com.tencent.mobileqq.setting.main.MainSettingConfigProvider");
+            Collections.addAll(itemCandidates,
+                    "com.tencent.mobileqq.setting.processor.SimpleItemProcessor",
+                    "com.tencent.mobileqq.setting.processor.ItemProcessor");
+
+            Class<?> providerClass = null;
+            String providerName = null;
+            for (String name : distinct(providerCandidates)) {
+                try {
+                    Class<?> candidate = Class.forName(name, false, lpparam.classLoader);
+                    if (countListContextMethods(candidate) > 0) {
+                        providerClass = candidate;
+                        providerName = name;
+                        break;
+                    }
+                } catch (Throwable ignored) {}
             }
 
-            Class<?> providerClass = Class.forName(providerName, false, lpparam.classLoader);
-            Class<?> itemClass = Class.forName(itemName, false, lpparam.classLoader);
+            Class<?> itemClass = null;
+            String itemName = null;
+            for (String name : distinct(itemCandidates)) {
+                try {
+                    Class<?> candidate = Class.forName(name, false, lpparam.classLoader);
+                    if (hasFunction0Setter(candidate) && hasItemConstructor(candidate, context)) {
+                        itemClass = candidate;
+                        itemName = name;
+                        break;
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            if (providerClass == null || itemClass == null) {
+                String detail = "provider=" + providerName + ", item=" + itemName;
+                ModuleStatus.setEntryStatus("未注入", detail);
+                XposedEntry.log("QQSettingEntry: usable setting classes not found (" + detail + ")");
+                return;
+            }
 
             int hooked = 0;
             for (Class<?> c = providerClass; c != null && c != Object.class; c = c.getSuperclass()) {
                 for (Method method : c.getDeclaredMethods()) {
-                    Class<?>[] params = method.getParameterTypes();
-                    if (params.length == 1
-                            && Context.class.isAssignableFrom(params[0])
-                            && List.class.isAssignableFrom(method.getReturnType())) {
-                        try {
-                            method.setAccessible(true);
-                            XposedBridge.hookMethod(method, new EntryHook(itemClass));
-                            hooked++;
-                        } catch (Throwable t) {
-                            XposedEntry.log("QQSettingEntry: hook method failed: " + t);
-                        }
+                    if (!isListContextMethod(method)) continue;
+                    try {
+                        method.setAccessible(true);
+                        XposedBridge.hookMethod(method, new EntryHook(itemClass));
+                        hooked++;
+                    } catch (Throwable t) {
+                        XposedEntry.log("QQSettingEntry: hook method failed: " + t);
                     }
                 }
             }
@@ -113,88 +134,120 @@ public final class QQSettingEntry {
         }
     }
 
-    private static String findProvider(DexKitBridge bridge) {
+    private static boolean isListContextMethod(Method method) {
+        Class<?>[] params = method.getParameterTypes();
+        return params.length == 1
+                && Context.class.isAssignableFrom(params[0])
+                && List.class.isAssignableFrom(method.getReturnType());
+    }
+
+    private static int countListContextMethods(Class<?> clazz) {
+        int count = 0;
+        for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method method : c.getDeclaredMethods()) {
+                if (isListContextMethod(method)) count++;
+            }
+        }
+        return count;
+    }
+
+    private static boolean hasFunction0Setter(Class<?> clazz) {
+        for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method method : c.getDeclaredMethods()) {
+                if (method.getParameterCount() != 1) continue;
+                if ("kotlin.jvm.functions.Function0".equals(
+                        method.getParameterTypes()[0].getName())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasItemConstructor(Class<?> clazz, Context context) {
+        if (hasConstructor(clazz, context, ITEM_ORDER, ITEM_TITLE, 1, null)) return true;
+        return hasConstructor(clazz, context, ITEM_ORDER, ITEM_TITLE, 1);
+    }
+
+    private static boolean hasConstructor(Class<?> clazz, Object... args) {
+        for (Constructor<?> ctor : clazz.getDeclaredConstructors()) {
+            Class<?>[] params = ctor.getParameterTypes();
+            if (params.length != args.length) continue;
+            boolean compatible = true;
+            for (int i = 0; i < params.length; i++) {
+                if (!isCompatible(params[i], args[i])) {
+                    compatible = false;
+                    break;
+                }
+            }
+            if (compatible) return true;
+        }
+        return false;
+    }
+
+    private static List<String> findProviders(DexKitBridge bridge) {
+        List<String> result = new ArrayList<>();
         try {
             List<ClassData> list = bridge.findClass(FindClass.create()
                     .searchPackages("com.tencent.mobileqq.setting.main")
                     .matcher(ClassMatcher.create().superClass(
                             "com.tencent.mobileqq.setting.processor.SettingConfigProvider")));
-            String name = firstName(list);
-            if (name != null) {
-                XposedEntry.log("QQSettingEntry: DexKit provider=" + name);
-                return name;
+            addNames(result, list);
+            if (!result.isEmpty()) {
+                XposedEntry.log("QQSettingEntry: DexKit providers=" + result);
             }
         } catch (Throwable t) {
             XposedEntry.log("QQSettingEntry: provider query failed: " + t);
         }
-        return null;
+        return result;
     }
 
-    private static String findItem(DexKitBridge bridge) {
-        try {
-            List<ClassData> list = bridge.findClass(FindClass.create()
-                    .matcher(ClassMatcher.create().usingStrings(
-                            "context", "leftText", "SimpleItemProcessor")));
-            String name = firstName(list);
-            if (name != null) {
-                XposedEntry.log("QQSettingEntry: DexKit item=" + name);
-                return name;
-            }
-        } catch (Throwable t) {
-            XposedEntry.log("QQSettingEntry: item query #1 failed: " + t);
-        }
+    private static List<String> findItems(DexKitBridge bridge) {
+        List<String> result = new ArrayList<>();
         try {
             List<ClassData> list = bridge.findClass(FindClass.create()
                     .searchPackages("com.tencent.mobileqq.setting.processor")
                     .matcher(ClassMatcher.create().usingStrings("context", "leftText")));
-            String name = firstName(list);
-            if (name != null) {
-                XposedEntry.log("QQSettingEntry: DexKit item=" + name);
-                return name;
+            addNames(result, list);
+            if (!result.isEmpty()) {
+                XposedEntry.log("QQSettingEntry: DexKit items(package)=" + result);
             }
         } catch (Throwable t) {
-            XposedEntry.log("QQSettingEntry: item query #2 failed: " + t);
+            XposedEntry.log("QQSettingEntry: item package query failed: " + t);
         }
-        return null;
+        try {
+            List<ClassData> list = bridge.findClass(FindClass.create()
+                    .matcher(ClassMatcher.create().usingStrings(
+                            "context", "leftText", "SimpleItemProcessor")));
+            addNames(result, list);
+            if (!result.isEmpty()) {
+                XposedEntry.log("QQSettingEntry: DexKit items(broad)=" + result);
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("QQSettingEntry: item broad query failed: " + t);
+        }
+        return result;
     }
 
-    private static String firstName(List<ClassData> list) {
-        if (list == null) return null;
+    private static void addNames(List<String> out, List<ClassData> list) {
+        if (list == null) return;
         for (ClassData data : list) {
-            if (data != null) {
-                String name = data.getName();
-                if (name != null && !name.isEmpty()) return name;
+            if (data == null) continue;
+            String name = data.getName();
+            if (name != null && !name.isEmpty() && !out.contains(name)) {
+                out.add(name);
             }
         }
-        return null;
     }
 
-    private static String findKnownProvider(ClassLoader classLoader) {
-        String[] candidates = {
-                "com.tencent.mobileqq.setting.main.NewSettingConfigProvider",
-                "com.tencent.mobileqq.setting.main.MainSettingConfigProvider"
-        };
-        for (String name : candidates) {
-            try {
-                Class.forName(name, false, classLoader);
-                return name;
-            } catch (Throwable ignored) {}
+    private static List<String> distinct(List<String> input) {
+        List<String> out = new ArrayList<>();
+        for (String name : input) {
+            if (name != null && !name.isEmpty() && !out.contains(name)) {
+                out.add(name);
+            }
         }
-        return null;
-    }
-
-    private static String findKnownItem(ClassLoader classLoader) {
-        String[] candidates = {
-                "com.tencent.mobileqq.setting.processor.SimpleItemProcessor",
-                "com.tencent.mobileqq.setting.processor.ItemProcessor"
-        };
-        for (String name : candidates) {
-            try {
-                Class.forName(name, false, classLoader);
-                return name;
-            } catch (Throwable ignored) {}
-        }
-        return null;
+        return out;
     }
 
     private static final class EntryHook extends XC_MethodHook {
