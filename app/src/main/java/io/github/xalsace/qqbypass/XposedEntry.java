@@ -47,6 +47,16 @@ public class XposedEntry implements IXposedHookLoadPackage {
         DexKitDetector.setEnabled(isMainProcess);
         log("DexKit enabled for this process: " + isMainProcess);
 
+        // Settings status entry fallback: works immediately on Activity resume
+        // and does not depend on DexKit being loadable in LSPatch Integrated.
+        if (isMainProcess) {
+            try {
+                QQSettingEntry.installActivityFallback(lpparam);
+            } catch (Throwable t) {
+                log("QQSettingEntry activity fallback error: " + t.getMessage());
+            }
+        }
+
         // === DexKit Dynamic Detection (Background Thread) ===
         // Scan for obfuscated detection points to avoid version-specific hardcoding
         if (isMainProcess) new Thread(() -> {
