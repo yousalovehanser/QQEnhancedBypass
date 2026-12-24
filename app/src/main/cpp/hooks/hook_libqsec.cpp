@@ -17,7 +17,7 @@ static void* hooked_dlopen(const char* filename, int flag) {
         std::string name(filename);
         // 拦截对 hook 框架的检测
         if (name.find("bytehook") != std::string::npos ||
-            name.find("xposed") != std::string::npos ||
+            name.find("xposed") != std::string::npos || name.find("lspatch") != std::string::npos || name.find("lsplant") != std::string::npos || name.find("vector") != std::string::npos || name.find("pine") != std::string::npos || name.find("fpa") != std::string::npos ||
             name.find("substrate") != std::string::npos) {
             LOGI("QSec dlopen blocked: %s", filename);
             return nullptr;
@@ -34,7 +34,7 @@ static void* hooked_dlsym(void* handle, const char* symbol) {
         std::string sym(symbol);
         // 拦截对 hook 相关符号的查询
         if (sym.find("bytehook") != std::string::npos ||
-            sym.find("xposed") != std::string::npos ||
+            sym.find("xposed") != std::string::npos || sym.find("lspatch") != std::string::npos || sym.find("lsplant") != std::string::npos || sym.find("vector") != std::string::npos || sym.find("pine") != std::string::npos || sym.find("fpa") != std::string::npos ||
             sym.find("hook") != std::string::npos) {
             LOGI("QSec dlsym blocked: %s", symbol);
             return nullptr;
@@ -52,8 +52,8 @@ static int hooked_dladdr(const void* addr, Dl_info* info) {
     if (ret != 0 && info && info->dli_fname) {
         std::string fname(info->dli_fname);
         // 如果查到的是 hook 框架，伪装成系统库
-        if (fname.find("bytehook") != std::string::npos ||
-            fname.find("xposed") != std::string::npos) {
+        if (fname.find("bytehook") != std::string::npos || fname.find("lspatch") != std::string::npos || fname.find("lsplant") != std::string::npos || fname.find("vector") != std::string::npos || fname.find("pine") != std::string::npos || fname.find("fpa") != std::string::npos ||
+            fname.find("xposed") != std::string::npos || fname.find("lspatch") != std::string::npos || fname.find("lsplant") != std::string::npos || fname.find("vector") != std::string::npos || fname.find("pine") != std::string::npos || fname.find("fpa") != std::string::npos) {
             LOGI("QSec dladdr spoofed: %s -> libc.so", info->dli_fname);
             info->dli_fname = "/system/lib64/libc.so";
             info->dli_fbase = nullptr;
