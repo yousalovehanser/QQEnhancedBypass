@@ -1,14 +1,20 @@
 package io.github.xalsace.qqbypass;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -48,8 +54,93 @@ public final class QQSettingEntry {
             Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()));
 
     private static boolean installed;
+    private static boolean activityHooked;
 
     private QQSettingEntry() {}
+
+    /**
+     * Independent fallback that does not depend on DexKit/QQ hidden settings
+     * classes: when a QQ settings Activity resumes, add a small fixed entry
+     * button on top of the settings page. This keeps the status entry usable
+     * in LSPatch Integrated hosts even if DexKit's native library or the
+     * obfuscated SettingConfigProvider differs in a QQ build.
+     */
+    public static void installActivityFallback(XC_LoadPackage.LoadPackageParam lpparam) {
+        synchronized (QQSettingEntry.class) {
+            if (activityHooked) return;
+            activityHooked = true;
+        }
+        try {
+            de.robv.android.xposed.XposedHelpers.findAndHookMethod(
+                    "android.app.Instrumentation", lpparam.classLoader,
+                    "callActivityOnResume", Activity.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (param.args == null || param.args.length == 0
+                                        || !(param.args[0] instanceof Activity)) return;
+                                Activity activity = (Activity) param.args[0];
+                                String cls = activity.getClass().getName();
+                                if (!cls.startsWith("com.tencent.mobileqq")) return;
+                                String lower = cls.toLowerCase();
+                                if (!lower.contains("setting") && !lower.contains("preference")) return;
+                                addOverlayEntry(activity);
+                            } catch (Throwable t) {
+                                XposedEntry.log("QQSettingEntry: fallback resume error: " + t);
+                            }
+                        }
+                    });
+            ModuleStatus.setEntryStatus("已挂载", "设置页悬浮入口已启用（打开 QQ 设置可见）");
+            XposedEntry.log("QQSettingEntry: activity fallback hooked");
+        } catch (Throwable t) {
+            ModuleStatus.setEntryStatus("悬浮入口失败",
+                    t.getClass().getSimpleName() + ": " + t.getMessage());
+            XposedEntry.logError("QQSettingEntry activity fallback failed", t);
+        }
+    }
+
+    private static void addOverlayEntry(final Activity activity) {
+        try {
+            View root = activity.findViewById(android.R.id.content);
+            if (!(root instanceof ViewGroup)) return;
+            ViewGroup content = (ViewGroup) root;
+            final String viewTag = "qeb_status_entry";
+            if (content.findViewWithTag(viewTag) != null) return;
+
+            float density = activity.getResources().getDisplayMetrics().density;
+            int padH = Math.round(14 * density);
+            int padV = Math.round(8 * density);
+            TextView chip = new TextView(activity);
+            chip.setTag(viewTag);
+            chip.setText("QQ增强 · 模块状态");
+            chip.setTextColor(Color.WHITE);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            chip.setPadding(padH, padV, padH, padV);
+            chip.setElevation(6 * density);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xCC2B6CB0);
+            bg.setCornerRadius(20 * density);
+            chip.setBackground(bg);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showStatusDialog(activity);
+                }
+            });
+
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.END);
+            lp.setMargins(0, 0, Math.round(16 * density), Math.round(96 * density));
+            content.addView(chip, lp);
+            ModuleStatus.setEntryStatus("已显示", "设置页悬浮入口（" + activity.getClass().getSimpleName() + "）");
+            XposedEntry.log("QQSettingEntry: overlay entry added to " + activity.getClass().getName());
+        } catch (Throwable t) {
+            XposedEntry.logError("QQSettingEntry overlay add failed", t);
+        }
+    }
 
     public static void install(XC_LoadPackage.LoadPackageParam lpparam, Context context) {
         synchronized (QQSettingEntry.class) {
