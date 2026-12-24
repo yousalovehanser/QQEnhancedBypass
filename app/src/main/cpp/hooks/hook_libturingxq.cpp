@@ -70,7 +70,14 @@ void install_hooks() {
 
     bytehook_hook_all(nullptr, "send", (void*)fake_send, nullptr, nullptr);
     bytehook_hook_all(nullptr, "sendto", (void*)fake_sendto, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "sendmsg", (void*)fake_sendmsg, nullptr, nullptr);
+    const char* targets[] = {
+        "libfekit.so", "libturingxq.so", "libturingmfa.so",
+        "libMSFKernel.so", "libQSec.so", nullptr
+    };
+    for (int i = 0; targets[i]; i++) {
+        bytehook_hook_single(targets[i], nullptr, "sendmsg",
+            (void*)fake_sendmsg, nullptr, nullptr);
+    }
 
     LOGI("libturingxq hooks installed");
 }

@@ -18,6 +18,8 @@ namespace hook_libc {
 // 直接从 libc 取到的真实函数指针（绕过 PLT，避免在辅助函数里再次触发 hook 造成递归）
 static FILE* (*real_fopen)(const char*, const char*) = nullptr;
 static char* (*real_fgets)(char*, int, FILE*) = nullptr;
+static struct dirent* (*real_readdir)(DIR*) = nullptr;
+static thread_local bool t_in_filter = false;
 
 static void ensure_real_funcs() {
     if (!real_fopen) {
@@ -26,13 +28,19 @@ static void ensure_real_funcs() {
     if (!real_fgets) {
         real_fgets = (char* (*)(char*, int, FILE*))dlsym(RTLD_NEXT, "fgets");
     }
+    if (!real_readdir) {
+        real_readdir = (struct dirent* (*)(DIR*))dlsym(RTLD_NEXT, "readdir");
+    }
 }
 
 static const char* const kBlacklist[] = {
-    // Third-party hook/root frameworks
+    // Third-party hook/root frameworks (distinctive tokens only; do NOT use
+    // short tokens like "fpa"/"ksu"/"pine" as substrings because randomized
+    // /data/app/~~xxxx~~ paths can contain them and hiding the APK causes crash).
     "lspatch", "lsposed", "xposed", "riru", "zygisk", "edxposed", "lsplant",
-    "libdalvikloader", "libandroidcydia", "magisk", "ksu", "kernelsu",
-    "supersu", "superuser", "shamiko",
+    "magisk", "kernelsu", "supersu", "superuser", "shamiko",
+    "frida", "substrate", "libdalvikloader", "libandroidcydia",
+    "vector-manager", "vb2060.vector", "vb2060.pine",
     // OUR OWN injection footprint (never leak it in filtered proc files)
     "libnative-bypass", "libbytehook", "bytehook", "xalsace", "qq_hook",
     nullptr
@@ -65,6 +73,7 @@ static bool is_hidden_path(const char* path) {
     if (lower.find("re.frida.server") != std::string::npos) return true;
     if (lower.find("vector-manager") != std::string::npos) return true;
     if (ends_with(lower, "/su") || lower == "su") return true;
+    if (ends_with(lower, "/ksu") || lower == "ksu") return true;
     for (int i = 0; kBlacklist[i]; i++) {
         if (lower.find(kBlacklist[i]) != std::string::npos) return true;
     }
@@ -149,6 +158,11 @@ static bool is_suspicious_needle(const void* needle, size_t len) {
     for (size_t i = 0; i < len; i++) {
         buf[i] = (char)tolower((unsigned char)buf[i]);
     }
+    if (strcmp(buf, "su") == 0 || strcmp(buf, "ksu") == 0 ||
+        strcmp(buf, "fpa") == 0 || strcmp(buf, "pine") == 0 ||
+        strcmp(buf, "vector") == 0) {
+        return true;
+    }
     for (int i = 0; kBlacklist[i]; i++) {
         if (strstr(buf, kBlacklist[i])) return true;
     }
@@ -160,9 +174,11 @@ static FILE* fake_fopen(const char* path, const char* mode) {
     BYTEHOOK_STACK_SCOPE();
 
     ProcKind kind = proc_kind(path);
-    if (kind != PROC_NONE) {
+    if (kind != PROC_NONE && !t_in_filter) {
         LOGI("Intercepted fopen: %s", path);
+        t_in_filter = true;
         FILE* fake = build_filtered_proc(path, kind);
+        t_in_filter = false;
         if (fake) return fake;
     }
     return BYTEHOOK_CALL_PREV(fake_fopen, path, mode);
@@ -186,8 +202,10 @@ static int fake_open(const char* pathname, int flags, ...) {
     }
 
     ProcKind kind = proc_kind(pathname);
-    if (kind != PROC_NONE) {
+    if (kind != PROC_NONE && !t_in_filter) {
+        t_in_filter = true;
         FILE* fake = build_filtered_proc(pathname, kind);
+        t_in_filter = false;
         if (fake) {
             int fd = dup(fileno(fake));
             fclose(fake);
@@ -218,8 +236,10 @@ static int fake_openat(int dirfd, const char* pathname, int flags, ...) {
     }
 
     ProcKind kind = proc_kind(pathname);
-    if (kind != PROC_NONE) {
+    if (kind != PROC_NONE && !t_in_filter) {
+        t_in_filter = true;
         FILE* fake = build_filtered_proc(pathname, kind);
+        t_in_filter = false;
         if (fake) {
             int fd = dup(fileno(fake));
             fclose(fake);
@@ -304,17 +324,24 @@ static bool is_suspicious_dir_name(const char* name) {
     memcpy(lower, name, n);
     lower[n] = 0;
     for (size_t i = 0; i < n; i++) lower[i] = (char)tolower((unsigned char)lower[i]);
+    if (strcmp(lower, "su") == 0 || strcmp(lower, "ksu") == 0 ||
+        strcmp(lower, "fpa") == 0 || strcmp(lower, "pine") == 0 ||
+        strcmp(lower, "vector") == 0) {
+        return true;
+    }
     for (int i = 0; kBlacklist[i]; i++) {
-        if (strlen(kBlacklist[i]) >= 4 && strstr(lower, kBlacklist[i])) return true;
+        if (strstr(lower, kBlacklist[i])) return true;
     }
     return false;
 }
 
 static struct dirent* fake_readdir(DIR* dirp) {
     BYTEHOOK_STACK_SCOPE();
+    ensure_real_funcs();
     struct dirent* ent = nullptr;
     do {
-        ent = BYTEHOOK_CALL_PREV(fake_readdir, dirp);
+        ent = real_readdir ? real_readdir(dirp)
+                           : BYTEHOOK_CALL_PREV(fake_readdir, dirp);
     } while (ent && is_suspicious_dir_name(ent->d_name));
     return ent;
 }
@@ -333,19 +360,36 @@ void install_hooks() {
     LOGI("Installing libc hooks (ByteHook)...");
     ensure_real_funcs();
 
+    // Globals kept from 1.0.13 (proven stable).
     bytehook_hook_all(nullptr, "fopen", (void*)fake_fopen, nullptr, nullptr);
     bytehook_hook_all(nullptr, "fgets", (void*)fake_fgets, nullptr, nullptr);
     bytehook_hook_all(nullptr, "readlink", (void*)fake_readlink, nullptr, nullptr);
     bytehook_hook_all(nullptr, "access", (void*)fake_access, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "open", (void*)fake_open, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "openat", (void*)fake_openat, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "stat", (void*)fake_stat, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "lstat", (void*)fake_lstat, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "opendir", (void*)fake_opendir, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "readdir", (void*)fake_readdir, nullptr, nullptr);
-    bytehook_hook_all(nullptr, "memmem", (void*)fake_memmem, nullptr, nullptr);
 
-    LOGI("libc hooks installed (fopen/open/openat/stat/lstat/opendir/readdir/memmem)");
+    // New 1.0.15 hooks are restricted to QQ's native detection libraries instead
+    // of global libc. Hooking open/stat/opendir/readdir/memmem globally can
+    // destabilize ART/QQ startup and hides randomized /data/app paths.
+    const char* targets[] = {
+        "libfekit.so", "libturingxq.so", "libturingmfa.so",
+        "libMSFKernel.so", "libQSec.so", nullptr
+    };
+    const char* symbols[] = {
+        "open", "openat", "stat", "lstat", "opendir", "readdir", "memmem", nullptr
+    };
+    for (int t = 0; targets[t]; t++) {
+        for (int s = 0; symbols[s]; s++) {
+            bytehook_hook_single(targets[t], nullptr, symbols[s],
+                (void*)(strcmp(symbols[s], "open") == 0 ? (void*)fake_open :
+                        strcmp(symbols[s], "openat") == 0 ? (void*)fake_openat :
+                        strcmp(symbols[s], "stat") == 0 ? (void*)fake_stat :
+                        strcmp(symbols[s], "lstat") == 0 ? (void*)fake_lstat :
+                        strcmp(symbols[s], "opendir") == 0 ? (void*)fake_opendir :
+                        strcmp(symbols[s], "readdir") == 0 ? (void*)fake_readdir :
+                        (void*)fake_memmem),
+                nullptr, nullptr);
+        }
+    }
+
+    LOGI("libc hooks installed (single-lib open/openat/stat/lstat/opendir/readdir/memmem)");
 }
 
-} // namespace hook_libc
