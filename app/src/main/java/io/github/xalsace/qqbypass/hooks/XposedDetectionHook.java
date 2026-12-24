@@ -33,6 +33,8 @@ public class XposedDetectionHook {
         "de.robv.android.xposed.installer",
         "org.meowcat.edxposed.manager",
         "io.github.lsposed.manager",
+        "org.lsposed.lspatch",
+        "org.lsposed.lspatch.manager",
         "com.topjohnwu.magisk"
     };
 
@@ -44,7 +46,12 @@ public class XposedDetectionHook {
         "edxposed",
         "libsubstrate",
         "libAndroidCydia",
-        "libDalvikLoader"
+        "libDalvikLoader",
+        "lspatch",
+        "lsplant",
+        "libvector",
+        "libpine",
+        "fpa"
     };
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -181,7 +188,12 @@ public class XposedDetectionHook {
                         String className = element.getClassName();
                         if (!className.contains("xposed") &&
                             !className.contains("lsposed") &&
-                            !className.contains("edxposed")) {
+                            !className.contains("lspatch") &&
+                            !className.contains("lsplant") &&
+                            !className.contains("vector") &&
+                            !className.contains("edxposed") &&
+                            !className.contains("pine") &&
+                            !className.contains("fpa")) {
                             filtered.add(element);
                         }
                     }
@@ -200,10 +212,15 @@ public class XposedDetectionHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                     String result = (String) param.getResult();
-                    if (result != null && (result.contains("xposed") || result.contains("lsposed"))) {
+                    if (result != null && (result.contains("xposed") || result.contains("lsposed") || result.contains("lspatch") || result.contains("lsplant") || result.contains("vector") || result.contains("pine") || result.contains("fpa"))) {
                         // Sanitize the string
                         result = result.replaceAll("(?i)xposed", "dalvik")
-                                       .replaceAll("(?i)lsposed", "dalvik");
+                                       .replaceAll("(?i)lsposed", "dalvik")
+                                       .replaceAll("(?i)lspatch", "dalvik")
+                                       .replaceAll("(?i)lsplant", "dalvik")
+                                       .replaceAll("(?i)vector", "dalvik")
+                                       .replaceAll("(?i)pine", "dalvik")
+                                       .replaceAll("(?i)fpa", "dalvik");
                         param.setResult(result);
                     }
                 }
@@ -235,6 +252,9 @@ public class XposedDetectionHook {
         return path != null && (
             path.contains("/data/user_de/0/org.lsposed.manager") ||
             path.contains("/data/user/0/org.lsposed.manager") ||
+            path.contains("/cache/lspatch") ||
+            path.contains("vector-manager") ||
+            path.contains("org.lsposed.lspatch") ||
             path.contains("/data/data/de.robv.android.xposed.installer") ||
             path.contains("XposedBridge") ||
             path.contains("/system/framework/XposedBridge")
