@@ -33,12 +33,6 @@ import io.github.xalsace.qqbypass.utils.HookUtils;
  */
 public final class DeviceIdentitySpoofHook {
 
-    // Defaults copied from WeChatTablet's own-device (user 0) profile.
-    private static final String GUID_HEX = "8d4e6f1a2b3c4d5e6f7a8b9c0d1e2f3a";
-    private static final String ANDROID_ID = "b3d5f7a90c1e2f46";
-    private static final String MAC = "12:34:56:78:9a:bc";
-    private static final String QIMEI = "7d2e4f6a8b0c1d3e5f7a9b1c2d4e6f8a0b2c4d6e";
-
     private static volatile boolean httpAgentLogged = false;
     private static volatile boolean reporterLogged = false;
     private static volatile boolean socketLogged = false;
@@ -51,16 +45,18 @@ public final class DeviceIdentitySpoofHook {
             return;
         }
         XposedEntry.log("Initializing tablet-style device fingerprint spoof");
+        final HookConfig.FingerprintValues fp = HookConfig.getActiveFingerprintValues();
         installCrashGuard(lpparam);
-        installWLoginSpoof(lpparam);
-        installQimeiSpoof(lpparam);
-        installAndroidIdSpoof();
+        installWLoginSpoof(lpparam, fp);
+        installQimeiSpoof(lpparam, fp.qimei);
+        installAndroidIdSpoof(fp.androidId);
         installHttpAgent();
         installDeviceMonitor();
         installMonitorReporter();
         installQSecSocketStatus(lpparam);
         HookConfig.loadPackageParam = lpparam;
-        XposedEntry.log("Device fingerprint spoof armed: androidId=" + ANDROID_ID + ", mac=" + MAC);
+        XposedEntry.log("Device fingerprint spoof armed: guid=" + fp.guid
+                + ", androidId=" + fp.androidId + ", mac=" + fp.mac);
     }
 
     /**
@@ -105,20 +101,21 @@ public final class DeviceIdentitySpoofHook {
 
     // ------------------------------------------------------------ wlogin identity
 
-    private static void installWLoginSpoof(XC_LoadPackage.LoadPackageParam lpparam) {
+    private static void installWLoginSpoof(XC_LoadPackage.LoadPackageParam lpparam,
+                                           HookConfig.FingerprintValues fp) {
         Class<?> util = XposedHelpers.findClassIfExists("oicq.wlogin_sdk.tools.util",
                 lpparam.classLoader);
         if (util == null) {
             XposedEntry.log("Fingerprint spoof: wlogin util not found");
             return;
         }
-        byte[] guidBytes = hexToBytes(GUID_HEX);
+        byte[] guidBytes = hexToBytes(fp.guid);
         hookBytesOrString(util, setOf("generateGuid", "getGuidFromFile", "get_last_guid"),
-                "wlogin.guid", guidBytes, GUID_HEX);
+                "wlogin.guid", guidBytes, fp.guid);
         hookBytesOrString(util, setOf("get_mac_addr", "get_last_mac"),
-                "wlogin.mac", MAC.getBytes(StandardCharsets.UTF_8), MAC);
+                "wlogin.mac", fp.mac.getBytes(StandardCharsets.UTF_8), fp.mac);
         hookBytesOrString(util, setOf("get_saved_android_id"),
-                "wlogin.android_id", ANDROID_ID.getBytes(StandardCharsets.UTF_8), ANDROID_ID);
+                "wlogin.android_id", fp.androidId.getBytes(StandardCharsets.UTF_8), fp.androidId);
         hookBoolean(util, setOf("needChangeGuid"), "wlogin.needChangeGuid", false);
         suppressWrites(util, setOf("save_cur_guid", "save_cur_mac", "saveGuidToFile",
                 "save_android_id", "save_cur_flag"));
@@ -212,7 +209,7 @@ public final class DeviceIdentitySpoofHook {
 
     // ------------------------------------------------------------ Qimei
 
-    private static void installQimeiSpoof(XC_LoadPackage.LoadPackageParam lpparam) {
+    private static void installQimeiSpoof(XC_LoadPackage.LoadPackageParam lpparam, String qimeiValue) {
         Class<?> qimei = XposedHelpers.findClassIfExists("com.tencent.qimei.sdk.Qimei",
                 lpparam.classLoader);
         if (qimei == null) {
@@ -220,12 +217,12 @@ public final class DeviceIdentitySpoofHook {
             return;
         }
         hookBytesOrString(qimei, setOf("getQimei16", "getQimei36"),
-                "qimei", QIMEI.getBytes(StandardCharsets.UTF_8), QIMEI);
+                "qimei", qimeiValue.getBytes(StandardCharsets.UTF_8), qimeiValue);
     }
 
     // ------------------------------------------------------------ Settings.Secure
 
-    private static void installAndroidIdSpoof() {
+    private static void installAndroidIdSpoof(final String androidIdValue) {
         HookUtils.hookAllMethods("android.provider.Settings$Secure", "getString",
                 new XC_MethodHook() {
                     @Override
@@ -236,7 +233,7 @@ public final class DeviceIdentitySpoofHook {
                             if (param.args[i] instanceof String) { key = (String) param.args[i]; break; }
                         }
                         if ("android_id".equals(key)) {
-                            param.setResult(ANDROID_ID);
+                            param.setResult(androidIdValue);
                         }
                     }
                 });

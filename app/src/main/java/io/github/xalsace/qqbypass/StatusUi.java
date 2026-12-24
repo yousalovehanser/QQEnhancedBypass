@@ -376,6 +376,23 @@ public final class StatusUi {
         if (active != saved) {
             statusRow(root, "待生效（重启 QQ 后）", saved ? "开启" : "关闭");
         }
+
+        HookConfig.FingerprintValues savedVals = HookConfig.readSavedFingerprintValues(context);
+        statusRow(root, "已保存指纹（开启并重启 QQ 后生效）",
+                "GUID: " + savedVals.guid
+                + "\nandroid_id: " + savedVals.androidId
+                + "\nMAC: " + savedVals.mac
+                + "\nQimei: " + savedVals.qimei);
+        if (active) {
+            HookConfig.FingerprintValues activeVals = HookConfig.getActiveFingerprintValues();
+            statusRow(root, "当前进程生效指纹", "GUID: " + activeVals.guid
+                    + "\nandroid_id: " + activeVals.androidId
+                    + "\nMAC: " + activeVals.mac
+                    + "\nQimei: " + activeVals.qimei);
+        } else {
+            statusRow(root, "当前进程生效指纹", "未开启，正在使用真实设备指纹");
+        }
+
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(4), 0, dp(2));
@@ -387,9 +404,21 @@ public final class StatusUi {
         }));
         root.addView(row);
 
+        LinearLayout fpRow = new LinearLayout(context);
+        fpRow.setOrientation(LinearLayout.HORIZONTAL);
+        fpRow.setPadding(0, dp(2), 0, dp(2));
+        fpRow.addView(smallButton("随机生成一套指纹", new View.OnClickListener() {
+            @Override public void onClick(View v) { randomizeFingerprint(); }
+        }));
+        fpRow.addView(smallButton("恢复默认指纹", new View.OnClickListener() {
+            @Override public void onClick(View v) { resetFingerprint(); }
+        }));
+        root.addView(fpRow);
+
         TextView hint = new TextView(context);
-        hint.setText("开启后替换为固定的一套设备指纹，并联动 PR #5 重建 http.agent；"
-                + "需强停并重启 QQ 生效。关闭后恢复真实设备指纹。"
+        hint.setText("「随机生成一套指纹」会重新生成 GUID / android_id / MAC / Qimei 并保存，"
+                + "对应 WeChatTablet 的一键随机；首次开启也会自动随机一套，不会使用多人共用的固定值。"
+                + "开启指纹修改并强停重启 QQ 后生效；关闭后恢复真实设备指纹。"
                 + "若开启后发生未捕获闪退，下次启动会自动关闭开关避免循环闪退。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
@@ -398,12 +427,50 @@ public final class StatusUi {
     }
 
     private void selectFingerprintSpoof(boolean enabled) {
+        boolean autoRandomized = false;
+        if (enabled && !HookConfig.hasSavedFingerprintValues(context)) {
+            HookConfig.FingerprintValues fp = HookConfig.generateRandomFingerprint();
+            if (!HookConfig.saveFingerprintValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei)) {
+                Toast.makeText(context, "生成随机指纹失败", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            autoRandomized = true;
+        }
         if (!HookConfig.saveFingerprintSpoof(context, enabled)) {
             Toast.makeText(context, "保存设备指纹开关失败", Toast.LENGTH_SHORT).show();
             return;
         }
-        Toast.makeText(context, "已" + (enabled ? "开启" : "关闭")
-                + "设备指纹修改，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
+        String msg = enabled
+                ? (autoRandomized
+                    ? "已开启设备指纹修改，并自动随机生成一套指纹，请强停并重启 QQ 生效"
+                    : "已开启设备指纹修改，请强停并重启 QQ 生效")
+                : "已关闭设备指纹修改，请强停并重启 QQ 生效";
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show();
+        reopen();
+    }
+
+    private void randomizeFingerprint() {
+        HookConfig.FingerprintValues fp = HookConfig.generateRandomFingerprint();
+        if (!HookConfig.saveFingerprintValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei)) {
+            Toast.makeText(context, "保存随机指纹失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, "已随机生成一套指纹并保存，开启指纹修改并强停重启 QQ 后生效",
+                Toast.LENGTH_LONG).show();
+        reopen();
+    }
+
+    private void resetFingerprint() {
+        HookConfig.FingerprintValues fp = HookConfig.FingerprintValues.defaults();
+        if (!HookConfig.saveFingerprintValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei)) {
+            Toast.makeText(context, "恢复默认指纹失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, "已恢复默认指纹，强停重启 QQ 后生效", Toast.LENGTH_LONG).show();
+        reopen();
+    }
+
+    private void reopen() {
         Context base = unwrapActivity(context);
         dialog.dismiss();
         show(base != null ? base : context);
