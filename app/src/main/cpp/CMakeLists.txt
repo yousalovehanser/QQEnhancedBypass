@@ -17,7 +17,9 @@ add_library(
     hooks/hook_libqsec.cpp
     hooks/hook_libmsfkernel.cpp
     hooks/hook_libturingmfa.cpp
+    hooks/hook_dl.cpp
     utils/log.cpp
+    utils/diag.cpp
 )
 
 # Include directories

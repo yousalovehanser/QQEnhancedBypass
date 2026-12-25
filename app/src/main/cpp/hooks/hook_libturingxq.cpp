@@ -1,5 +1,6 @@
 #include "hook_libturingxq.h"
 #include "../utils/log.h"
+#include "../utils/diag.h"
 #include <bytehook.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -28,6 +29,7 @@ static bool contains_risk(const void* buf, size_t len) {
     };
     for (int i = 0; keywords[i]; i++) {
         if (memmem(buf, len, keywords[i], strlen(keywords[i]))) {
+            diag_record("turing", "send blocked by keyword: %s", keywords[i]);
             LOGI("Blocked risk report: %s", keywords[i]);
             return true;
         }

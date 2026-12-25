@@ -1,5 +1,6 @@
 #include "hook_libc.h"
 #include "../utils/log.h"
+#include "../utils/diag.h"
 #include <bytehook.h>
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +64,9 @@ static const char* const kBlacklist[] = {
     "vector-manager", "vb2060.vector", "vb2060.pine",
     // OUR OWN injection footprint (never leak it in filtered proc files)
     "libnative-bypass", "libbytehook", "bytehook", "xalsace", "qq_hook",
+    // 1.0.33: LSPatch 1.2 embedded module footprint (module libs / apk names)
+    "qfun", "qwish", "epic_vm", "mqwish", "tee_bridge", "wxtablet",
+    "hookvip", "autodaily", "dexkit",
     nullptr
 };
 
@@ -162,6 +166,8 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
         // /proc/self/maps (one mapping per line), mountinfo/mounts (one mount per line)
         if (!line_has_blacklist(line)) {
             fputs(line, fake);
+        } else if (kind == PROC_MAPS || kind == PROC_MOUNTINFO || kind == PROC_MOUNTS) {
+            diag_record("proc", "filtered %s line (footprint)", path ? path : "?");
         }
     }
 
@@ -195,6 +201,7 @@ static FILE* fake_fopen(const char* path, const char* mode) {
 
     ProcKind kind = proc_kind(path);
     if (kind != PROC_NONE && !t_in_filter) {
+        diag_record("proc", "intercepted fopen: %s", path ? path : "?");
         LOGI("Intercepted fopen: %s", path);
         t_in_filter = true;
         FILE* fake = build_filtered_proc(path, kind);
@@ -217,12 +224,14 @@ static int fake_open(const char* pathname, int flags, ...) {
     }
 
     if (is_hidden_path(pathname)) {
+        diag_record("proc", "hidden open: %.120s", pathname ? pathname : "?");
         errno = ENOENT;
         return -1;
     }
 
     ProcKind kind = proc_kind(pathname);
     if (kind != PROC_NONE && !t_in_filter) {
+        diag_record("proc", "intercepted open: %s", pathname);
         t_in_filter = true;
         FILE* fake = build_filtered_proc(pathname, kind);
         t_in_filter = false;
@@ -303,6 +312,7 @@ static int fake_access(const char* pathname, int mode) {
     BYTEHOOK_STACK_SCOPE();
 
     if (is_hidden_path(pathname)) {
+        diag_record("proc", "hidden access: %.120s", pathname ? pathname : "?");
         LOGD("Hidden path access: %s", pathname);
         errno = ENOENT;
         return -1;
@@ -313,6 +323,7 @@ static int fake_access(const char* pathname, int mode) {
 static int fake_stat(const char* pathname, struct stat* buf) {
     BYTEHOOK_STACK_SCOPE();
     if (is_hidden_path(pathname)) {
+        diag_record("proc", "hidden stat: %.120s", pathname ? pathname : "?");
         errno = ENOENT;
         return -1;
     }
@@ -322,6 +333,7 @@ static int fake_stat(const char* pathname, struct stat* buf) {
 static int fake_lstat(const char* pathname, struct stat* buf) {
     BYTEHOOK_STACK_SCOPE();
     if (is_hidden_path(pathname)) {
+        diag_record("proc", "hidden lstat: %.120s", pathname ? pathname : "?");
         errno = ENOENT;
         return -1;
     }

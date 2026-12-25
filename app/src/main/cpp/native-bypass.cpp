@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <string>
 #include <bytehook.h>
 #include "utils/log.h"
 #include "hooks/hook_libc.h"
@@ -12,6 +13,8 @@
 #include "hooks/hook_libqsec.h"
 #include "hooks/hook_libmsfkernel.h"
 #include "hooks/hook_libturingmfa.h"
+#include "hooks/hook_dl.h"
+#include "utils/diag.h"
 
 /**
  * Native Bypass Module for QQ Enhanced Bypass
@@ -69,6 +72,9 @@ static void* install_hooks_thread(void* arg) {
 
     // 3. libturingxq.so hooks (ART integrity and risk reporting)
     hook_libturingxq::install_hooks();
+
+    // 3.5 dl_iterate_phdr filter in detector libs (1.0.33)
+    hook_dl::install_hooks();
 
     // 4. QQ 9.3.50+ extended hooks
     install_qsec_hooks();        // Anti-hook detection
@@ -221,6 +227,16 @@ Java_io_github_xalsace_qqbypass_NativeBypass_getHookStatisticsNative(
         g_hooks_installed ? "Installed" : "Pending");
 
     return env->NewStringUTF(stats);
+}
+
+/**
+ * Drain native diagnostic lines recorded by the detector hooks (1.0.33).
+ * Java polls this every few seconds and forwards lines into ModuleStatus log.
+ */
+extern "C" JNIEXPORT jstring JNICALL
+Java_io_github_xalsace_qqbypass_NativeBypass_drainNativeDiagNative(JNIEnv* env, jclass clazz) {
+    std::string out = diag_drain();
+    return env->NewStringUTF(out.c_str());
 }
 
 /**

@@ -52,8 +52,52 @@ public class NativeBypass {
         try {
             initNativeHooksNative();
             Log.i(TAG, "Native hooks initialization started");
+            startDiagPump();
         } catch (Throwable t) {
             Log.e(TAG, "Failed to init native hooks", t);
+        }
+    }
+
+    private static volatile boolean diagPumpStarted = false;
+
+    /**
+     * 1.0.33: native detector hooks record aggregated diagnostics in a native
+     * ring; poll it and forward into the module log (logcat alone is not part
+     * of the exportable log file).
+     */
+    public static void startDiagPump() {
+        if (diagPumpStarted || !libraryLoaded) return;
+        diagPumpStarted = true;
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(6000);
+            } catch (InterruptedException ignored) {}
+            while (true) {
+                try {
+                    String diag = drainNativeDiag();
+                    if (diag != null && !diag.isEmpty()) {
+                        for (String line : diag.split("\n")) {
+                            if (!line.isEmpty()) XposedEntry.log("[NDIAG] " + line);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                try {
+                    Thread.sleep(4000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+        }, "QEB-DiagPump");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    public static String drainNativeDiag() {
+        if (!libraryLoaded) return "";
+        try {
+            return drainNativeDiagNative();
+        } catch (Throwable t) {
+            return "";
         }
     }
 
@@ -158,4 +202,5 @@ public class NativeBypass {
     private static native void setModelSpoofNative(String model, String brand,
                                                    String manufacturer, String device,
                                                    boolean enabled);
+    private static native String drainNativeDiagNative();
 }

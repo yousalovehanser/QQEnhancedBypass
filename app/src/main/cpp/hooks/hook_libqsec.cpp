@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <string>
 #include "../utils/log.h"
+#include "../utils/diag.h"
 #include "bytehook.h"
 
 // QSec 反 hook 检测函数的原始指针
@@ -19,6 +20,7 @@ static void* hooked_dlopen(const char* filename, int flag) {
         if (name.find("bytehook") != std::string::npos ||
             name.find("xposed") != std::string::npos || name.find("lspatch") != std::string::npos || name.find("lsplant") != std::string::npos || name.find("vector") != std::string::npos || name.find("pine") != std::string::npos || name.find("fpa") != std::string::npos ||
             name.find("substrate") != std::string::npos) {
+            diag_record("qsec", "dlopen blocked: %.100s", filename);
             LOGI("QSec dlopen blocked: %s", filename);
             return nullptr;
         }
@@ -36,6 +38,7 @@ static void* hooked_dlsym(void* handle, const char* symbol) {
         if (sym.find("bytehook") != std::string::npos ||
             sym.find("xposed") != std::string::npos || sym.find("lspatch") != std::string::npos || sym.find("lsplant") != std::string::npos || sym.find("vector") != std::string::npos || sym.find("pine") != std::string::npos || sym.find("fpa") != std::string::npos ||
             sym.find("hook") != std::string::npos) {
+            diag_record("qsec", "dlsym blocked: %.100s", symbol);
             LOGI("QSec dlsym blocked: %s", symbol);
             return nullptr;
         }
@@ -54,6 +57,7 @@ static int hooked_dladdr(const void* addr, Dl_info* info) {
         // 如果查到的是 hook 框架，伪装成系统库
         if (fname.find("bytehook") != std::string::npos || fname.find("lspatch") != std::string::npos || fname.find("lsplant") != std::string::npos || fname.find("vector") != std::string::npos || fname.find("pine") != std::string::npos || fname.find("fpa") != std::string::npos ||
             fname.find("xposed") != std::string::npos || fname.find("lspatch") != std::string::npos || fname.find("lsplant") != std::string::npos || fname.find("vector") != std::string::npos || fname.find("pine") != std::string::npos || fname.find("fpa") != std::string::npos) {
+            diag_record("qsec", "dladdr spoofed: %.100s", info->dli_fname);
             LOGI("QSec dladdr spoofed: %s -> libc.so", info->dli_fname);
             info->dli_fname = "/system/lib64/libc.so";
             info->dli_fbase = nullptr;

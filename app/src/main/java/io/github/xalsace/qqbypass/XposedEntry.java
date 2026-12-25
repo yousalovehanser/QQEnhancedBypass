@@ -94,6 +94,11 @@ public class XposedEntry implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 log("LoginTraceHook error: " + t.getMessage());
             }
+            try {
+                FEKitTraceHook.hook(lpparam);
+            } catch (Throwable t) {
+                log("FEKitTraceHook error: " + t.getMessage());
+            }
         }
 
         // === DexKit Dynamic Detection (Background Thread) ===
