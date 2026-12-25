@@ -108,6 +108,15 @@ public final class ModuleStatus {
         sb.append("模块入口：").append(loaded ? "已加载" : "未加载").append('\n');
         sb.append("策略模式：").append(HookConfig.getActiveModeLabel())
                 .append("（").append(HookConfig.getActiveMode()).append("）\n");
+        sb.append("设备指纹修改：").append(HookConfig.ENABLE_FINGERPRINT_SPOOF ? "已开启" : "已关闭").append('\n');
+        sb.append("机型校准：").append(HookConfig.ENABLE_MODEL_SPOOF ? "已开启" : "已关闭");
+        if (HookConfig.ENABLE_MODEL_SPOOF) {
+            sb.append("（MODEL=").append(HookConfig.getActiveModel())
+                    .append(", BRAND=").append(HookConfig.getActiveBrand())
+                    .append(", MANUFACTURER=").append(HookConfig.getActiveManufacturer())
+                    .append(", DEVICE=").append(HookConfig.getActiveDevice()).append("）");
+        }
+        sb.append('\n');
 
         try {
             sb.append("保护等级：").append(UnifiedHookCoordinator.getProtectionLevel()).append('\n');

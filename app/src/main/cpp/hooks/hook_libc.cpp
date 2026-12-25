@@ -21,6 +21,26 @@ static char* (*real_fgets)(char*, int, FILE*) = nullptr;
 static struct dirent* (*real_readdir)(DIR*) = nullptr;
 static thread_local bool t_in_filter = false;
 
+// Model identity returned by __system_property_get("ro.product.*") when model
+// spoof is enabled. Written from Java before install_hooks() starts.
+static bool g_model_spoof_enabled = false;
+static char g_model_value[96] = {0};
+static char g_brand_value[96] = {0};
+static char g_manufacturer_value[96] = {0};
+static char g_device_value[96] = {0};
+
+static void copy_device_value(char* dst, size_t dst_size, const char* src) {
+    if (!dst || dst_size == 0) return;
+    if (!src) {
+        dst[0] = 0;
+        return;
+    }
+    size_t len = strlen(src);
+    if (len >= dst_size) len = dst_size - 1;
+    memcpy(dst, src, len);
+    dst[len] = 0;
+}
+
 static void ensure_real_funcs() {
     if (!real_fopen) {
         real_fopen = (FILE* (*)(const char*, const char*))dlsym(RTLD_NEXT, "fopen");
@@ -356,6 +376,39 @@ static void* fake_memmem(const void* haystack, size_t haystacklen,
     return BYTEHOOK_CALL_PREV(fake_memmem, haystack, haystacklen, needle, needlelen);
 }
 
+void set_model_spoof(const char* model, const char* brand,
+                     const char* manufacturer, const char* device,
+                     bool enabled) {
+    copy_device_value(g_model_value, sizeof(g_model_value), model);
+    copy_device_value(g_brand_value, sizeof(g_brand_value), brand);
+    copy_device_value(g_manufacturer_value, sizeof(g_manufacturer_value), manufacturer);
+    copy_device_value(g_device_value, sizeof(g_device_value), device);
+    g_model_spoof_enabled = enabled;
+    LOGI("Model spoof native config: enabled=%d model=%s brand=%s manufacturer=%s device=%s",
+         enabled ? 1 : 0, g_model_value, g_brand_value, g_manufacturer_value, g_device_value);
+}
+
+// __system_property_get proxy: keep native readers of ro.product.* consistent
+// with the Java Build/SystemProperties override when model spoof is enabled.
+static int fake_system_property_get(const char* name, char* value) {
+    BYTEHOOK_STACK_SCOPE();
+    if (g_model_spoof_enabled && name && value) {
+        const char* replacement = nullptr;
+        if (strcmp(name, "ro.product.model") == 0) replacement = g_model_value;
+        else if (strcmp(name, "ro.product.brand") == 0) replacement = g_brand_value;
+        else if (strcmp(name, "ro.product.manufacturer") == 0) replacement = g_manufacturer_value;
+        else if (strcmp(name, "ro.product.device") == 0) replacement = g_device_value;
+        if (replacement && replacement[0]) {
+            size_t len = strlen(replacement);
+            if (len > 91) len = 91; // PROP_VALUE_MAX is 92 including NUL
+            memcpy(value, replacement, len);
+            value[len] = 0;
+            return (int)len;
+        }
+    }
+    return BYTEHOOK_CALL_PREV(fake_system_property_get, name, value);
+}
+
 void install_hooks() {
     LOGI("Installing libc hooks (ByteHook)...");
     ensure_real_funcs();
@@ -365,6 +418,12 @@ void install_hooks() {
     bytehook_hook_all(nullptr, "fgets", (void*)fake_fgets, nullptr, nullptr);
     bytehook_hook_all(nullptr, "readlink", (void*)fake_readlink, nullptr, nullptr);
     bytehook_hook_all(nullptr, "access", (void*)fake_access, nullptr, nullptr);
+    // Model spoof only replaces four exact ro.product.* names; pass-through
+    // otherwise. Hooked globally because PROP APIs live in libc.
+    if (g_model_spoof_enabled) {
+        bytehook_hook_all(nullptr, "__system_property_get",
+                          (void*)fake_system_property_get, nullptr, nullptr);
+    }
 
     // New 1.0.15 hooks are restricted to QQ's native detection libraries instead
     // of global libc. Hooking open/stat/opendir/readdir/memmem globally can

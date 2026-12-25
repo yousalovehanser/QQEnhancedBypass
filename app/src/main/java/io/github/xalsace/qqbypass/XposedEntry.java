@@ -43,6 +43,18 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 + " (dynamic=" + HookConfig.isDynamicEnabled()
                 + ", qq950=" + HookConfig.isQQ950Enabled() + ")");
 
+        // Opt-in model calibration/spoof with its own switch. Applied before the
+        // fingerprint hooks so Build/SystemProperties/Pandora/UA/native all agree.
+        if (HookConfig.ENABLE_MODEL_SPOOF) {
+            try {
+                ModelSpoofHook.hook(lpparam);
+            } catch (Throwable t) {
+                logError("ModelSpoofHook error", t);
+            }
+        } else {
+            log("Device model spoof: OFF");
+        }
+
         // Opt-in tablet-style device fingerprint spoof + PR #5 linkage.
         if (HookConfig.ENABLE_FINGERPRINT_SPOOF) {
             try {

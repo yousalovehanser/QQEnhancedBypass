@@ -1,6 +1,7 @@
 package io.github.xalsace.qqbypass.config;
 
 import android.content.Context;
+import android.os.Build;
 
 import java.io.File;
 import java.io.BufferedReader;
@@ -10,6 +11,7 @@ import java.io.InputStreamReader;
 import java.security.SecureRandom;
 import java.util.Locale;
 
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
@@ -28,12 +30,19 @@ public class HookConfig {
     private static final String MODE_FILE = "qeb_hook_mode.txt";
     private static final String FINGERPRINT_FILE = "qeb_fingerprint_spoof.txt";
     private static final String FINGERPRINT_VALUES_FILE = "qeb_fingerprint_values.txt";
+    private static final String MODEL_SPOOF_FILE = "qeb_model_spoof.txt";
 
     // Defaults copied from WeChatTablet's own-device (user 0) profile.
     public static final String DEFAULT_FINGERPRINT_GUID = "8d4e6f1a2b3c4d5e6f7a8b9c0d1e2f3a";
     public static final String DEFAULT_FINGERPRINT_ANDROID_ID = "b3d5f7a90c1e2f46";
     public static final String DEFAULT_FINGERPRINT_MAC = "12:34:56:78:9a:bc";
     public static final String DEFAULT_FINGERPRINT_QIMEI = "7d2e4f6a8b0c1d3e5f7a9b1c2d4e6f8a0b2c4d6e";
+
+    // Fallbacks used only if Build fields cannot be read.
+    private static final String FALLBACK_MODEL = "V2337A";
+    private static final String FALLBACK_BRAND = "vivo";
+    private static final String FALLBACK_MANUFACTURER = "vivo";
+    private static final String FALLBACK_DEVICE = "V2337A";
 
     public static XC_LoadPackage.LoadPackageParam loadPackageParam;
     public static ClassLoader classLoader;
@@ -49,6 +58,7 @@ public class HookConfig {
     public static boolean ENABLE_QQ950_PATCH = true;        // QQ 9.3.50 detection-point completion
     public static boolean ENABLE_QQ950_RISK_BLOCK = true;   // Tier 2: object-return risk blocks (NPE-caveat; disable if NPE appears)
     public static boolean ENABLE_FINGERPRINT_SPOOF = false; // Tablet-style device fingerprint replacement (opt-in)
+    public static boolean ENABLE_MODEL_SPOOF = false;       // Device model calibration/spoof (opt-in, independent switch)
 
     // Verbose logging
     public static boolean VERBOSE_LOGGING = true;
@@ -61,29 +71,49 @@ public class HookConfig {
     // Active mode for this process (resolved in init, immutable after startup).
     private static volatile String activeMode = MODE_HYBRID;
 
+    // Real device model captured at process start, before any model hook runs.
+    private static volatile String realDeviceModel = null;
+    private static volatile String realDeviceBrand = null;
+    private static volatile String realDeviceManufacturer = null;
+    private static volatile String realDeviceDevice = null;
+
     // Active fingerprint values snapshot for this process (loaded in init).
     private static volatile String activeFingerprintGuid = DEFAULT_FINGERPRINT_GUID;
     private static volatile String activeFingerprintAndroidId = DEFAULT_FINGERPRINT_ANDROID_ID;
     private static volatile String activeFingerprintMac = DEFAULT_FINGERPRINT_MAC;
     private static volatile String activeFingerprintQimei = DEFAULT_FINGERPRINT_QIMEI;
+    private static volatile String activeModel = null;
+    private static volatile String activeBrand = null;
+    private static volatile String activeManufacturer = null;
+    private static volatile String activeDevice = null;
 
-    /** Immutable snapshot of one set of device identifiers. */
+    /** Immutable snapshot of one set of device identifiers + model info. */
     public static final class FingerprintValues {
         public final String guid;
         public final String androidId;
         public final String mac;
         public final String qimei;
+        public final String model;
+        public final String brand;
+        public final String manufacturer;
+        public final String device;
 
-        public FingerprintValues(String guid, String androidId, String mac, String qimei) {
+        public FingerprintValues(String guid, String androidId, String mac, String qimei,
+                                 String model, String brand, String manufacturer, String device) {
             this.guid = guid;
             this.androidId = androidId;
             this.mac = mac;
             this.qimei = qimei;
+            this.model = model;
+            this.brand = brand;
+            this.manufacturer = manufacturer;
+            this.device = device;
         }
 
         public static FingerprintValues defaults() {
             return new FingerprintValues(DEFAULT_FINGERPRINT_GUID, DEFAULT_FINGERPRINT_ANDROID_ID,
-                    DEFAULT_FINGERPRINT_MAC, DEFAULT_FINGERPRINT_QIMEI);
+                    DEFAULT_FINGERPRINT_MAC, DEFAULT_FINGERPRINT_QIMEI,
+                    getRealModel(), getRealBrand(), getRealManufacturer(), getRealDevice());
         }
     }
 
@@ -91,11 +121,52 @@ public class HookConfig {
         loadPackageParam = lpparam;
         classLoader = lpparam.classLoader;
 
+        // Must run before any module hook (including QFun if present), so the
+        // captured values are the phone's real Build identity.
+        captureRealDeviceValues();
+
         String saved = readModeFromFile(hostModeFile(lpparam));
         activeMode = normalizeMode(saved);
         applyMode();
-        ENABLE_FINGERPRINT_SPOOF = readFingerprintFromFile(hostFingerprintFile(lpparam));
+        ENABLE_FINGERPRINT_SPOOF = readFlagFromFile(hostFile(lpparam, FINGERPRINT_FILE));
+        ENABLE_MODEL_SPOOF = readFlagFromFile(hostFile(lpparam, MODEL_SPOOF_FILE));
         loadFingerprintValues(hostFingerprintValuesFile(lpparam));
+    }
+
+    private static void captureRealDeviceValues() {
+        realDeviceModel = realPropertyOrDefault("ro.product.model", Build.MODEL, FALLBACK_MODEL);
+        realDeviceBrand = realPropertyOrDefault("ro.product.brand", Build.BRAND, FALLBACK_BRAND);
+        realDeviceManufacturer = realPropertyOrDefault("ro.product.manufacturer",
+                Build.MANUFACTURER, FALLBACK_MANUFACTURER);
+        realDeviceDevice = realPropertyOrDefault("ro.product.device", Build.DEVICE, FALLBACK_DEVICE);
+    }
+
+    /**
+     * Prefer the real system property over Build fields: if another module (e.g.
+     * QFun model spoof) already modified Build before our init, the property still
+     * holds the phone's true model. Falls back to Build if the call is unavailable.
+     */
+    private static String realPropertyOrDefault(String key, String buildValue, String fallback) {
+        try {
+            Class<?> sp = XposedHelpers.findClass("android.os.SystemProperties", null);
+            Object v = XposedHelpers.callStaticMethod(sp, "get", key);
+            if (v instanceof String && isValidDeviceValue((String) v)) {
+                return ((String) v).trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return safeDeviceValue(buildValue, fallback);
+    }
+
+    private static String safeDeviceValue(String value, String fallback) {
+        if (value == null) return fallback;
+        String v = value.trim();
+        if (v.isEmpty() || v.length() > 64) return fallback;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c < 0x20 || c == '\u007f') return fallback;
+        }
+        return v;
     }
 
     private static void applyMode() {
@@ -154,21 +225,37 @@ public class HookConfig {
         return MODE_HYBRID;
     }
 
-    private static File hostModeFile(XC_LoadPackage.LoadPackageParam lpparam) {
+    private static File hostDirFile(XC_LoadPackage.LoadPackageParam lpparam, String name) {
         if (lpparam == null || lpparam.appInfo == null || lpparam.appInfo.dataDir == null) {
             return null;
         }
-        return new File(new File(lpparam.appInfo.dataDir, "files"), MODE_FILE);
+        return new File(new File(lpparam.appInfo.dataDir, "files"), name);
     }
 
-    private static File contextModeFile(Context context) {
+    private static File contextDirFile(Context context, String name) {
         if (context == null) return null;
         try {
             File dir = context.getFilesDir();
-            return dir == null ? null : new File(dir, MODE_FILE);
+            return dir == null ? null : new File(dir, name);
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static File hostModeFile(XC_LoadPackage.LoadPackageParam lpparam) {
+        return hostDirFile(lpparam, MODE_FILE);
+    }
+
+    private static File contextModeFile(Context context) {
+        return contextDirFile(context, MODE_FILE);
+    }
+
+    private static File hostFile(XC_LoadPackage.LoadPackageParam lpparam, String name) {
+        return hostDirFile(lpparam, name);
+    }
+
+    private static File contextFile(Context context, String name) {
+        return contextDirFile(context, name);
     }
 
     private static String readModeFromFile(File file) {
@@ -220,24 +307,7 @@ public class HookConfig {
         }
     }
 
-    private static File hostFingerprintFile(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam == null || lpparam.appInfo == null || lpparam.appInfo.dataDir == null) {
-            return null;
-        }
-        return new File(new File(lpparam.appInfo.dataDir, "files"), FINGERPRINT_FILE);
-    }
-
-    private static File contextFingerprintFile(Context context) {
-        if (context == null) return null;
-        try {
-            File dir = context.getFilesDir();
-            return dir == null ? null : new File(dir, FINGERPRINT_FILE);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static boolean readFingerprintFromFile(File file) {
+    private static boolean readFlagFromFile(File file) {
         if (file == null || !file.exists()) return false;
         FileInputStream in = null;
         try {
@@ -256,26 +326,44 @@ public class HookConfig {
         }
     }
 
+    private static boolean writeFlag(File file, boolean enabled) {
+        if (file == null) return false;
+        FileOutputStream out = null;
+        try {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            out = new FileOutputStream(file, false);
+            out.write((enabled ? "1" : "0").getBytes("UTF-8"));
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /** Read persisted fingerprint switch without changing this process's active value. */
     public static boolean readSavedFingerprintSpoof(Context context) {
-        return readFingerprintFromFile(contextFingerprintFile(context));
+        return readFlagFromFile(contextFile(context, FINGERPRINT_FILE));
+    }
+
+    /** Read persisted model switch without changing this process's active value. */
+    public static boolean readSavedModelSpoof(Context context) {
+        return readFlagFromFile(contextFile(context, MODEL_SPOOF_FILE));
     }
 
     private static File hostFingerprintValuesFile(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam == null || lpparam.appInfo == null || lpparam.appInfo.dataDir == null) {
-            return null;
-        }
-        return new File(new File(lpparam.appInfo.dataDir, "files"), FINGERPRINT_VALUES_FILE);
+        return hostFile(lpparam, FINGERPRINT_VALUES_FILE);
     }
 
     private static File contextFingerprintValuesFile(Context context) {
-        if (context == null) return null;
-        try {
-            File dir = context.getFilesDir();
-            return dir == null ? null : new File(dir, FINGERPRINT_VALUES_FILE);
-        } catch (Throwable t) {
-            return null;
-        }
+        return contextFile(context, FINGERPRINT_VALUES_FILE);
     }
 
     private static void loadFingerprintValues(File file) {
@@ -284,10 +372,15 @@ public class HookConfig {
         activeFingerprintAndroidId = v.androidId;
         activeFingerprintMac = v.mac;
         activeFingerprintQimei = v.qimei;
+        activeModel = v.model;
+        activeBrand = v.brand;
+        activeManufacturer = v.manufacturer;
+        activeDevice = v.device;
     }
 
     private static FingerprintValues readFingerprintValuesFile(File file) {
         String guid = null, androidId = null, mac = null, qimei = null;
+        String model = null, brand = null, manufacturer = null, device = null;
         if (file != null && file.exists()) {
             BufferedReader reader = null;
             try {
@@ -298,11 +391,15 @@ public class HookConfig {
                     int eq = line.indexOf('=');
                     if (eq <= 0) continue;
                     String k = line.substring(0, eq).trim().toLowerCase(Locale.ROOT);
-                    String v = line.substring(eq + 1).trim().toLowerCase(Locale.ROOT);
-                    if ("guid".equals(k)) guid = v;
-                    else if ("android_id".equals(k)) androidId = v;
-                    else if ("mac".equals(k)) mac = v;
-                    else if ("qimei".equals(k)) qimei = v;
+                    String v = line.substring(eq + 1).trim();
+                    if ("guid".equals(k)) guid = v.toLowerCase(Locale.ROOT);
+                    else if ("android_id".equals(k)) androidId = v.toLowerCase(Locale.ROOT);
+                    else if ("mac".equals(k)) mac = v.toLowerCase(Locale.ROOT);
+                    else if ("qimei".equals(k)) qimei = v.toLowerCase(Locale.ROOT);
+                    else if ("model".equals(k)) model = v;
+                    else if ("brand".equals(k)) brand = v;
+                    else if ("manufacturer".equals(k)) manufacturer = v;
+                    else if ("device".equals(k)) device = v;
                 }
             } catch (Throwable ignored) {
             } finally {
@@ -315,7 +412,11 @@ public class HookConfig {
                 isValidHex(guid, 32) ? guid : DEFAULT_FINGERPRINT_GUID,
                 isValidHex(androidId, 16) ? androidId : DEFAULT_FINGERPRINT_ANDROID_ID,
                 isValidMac(mac) ? mac : DEFAULT_FINGERPRINT_MAC,
-                isValidHex(qimei, 40) ? qimei : DEFAULT_FINGERPRINT_QIMEI);
+                isValidHex(qimei, 40) ? qimei : DEFAULT_FINGERPRINT_QIMEI,
+                isValidDeviceValue(model) ? model : getRealModel(),
+                isValidDeviceValue(brand) ? brand : getRealBrand(),
+                isValidDeviceValue(manufacturer) ? manufacturer : getRealManufacturer(),
+                isValidDeviceValue(device) ? device : getRealDevice());
     }
 
     /** Read the saved fingerprint values without changing this process's active snapshot. */
@@ -326,18 +427,99 @@ public class HookConfig {
     /** True when the user already has a saved fingerprint set (randomized or restored). */
     public static boolean hasSavedFingerprintValues(Context context) {
         File file = contextFingerprintValuesFile(context);
-        return file != null && file.isFile() && file.length() > 0;
+        if (file == null || !file.isFile() || file.length() <= 0) return false;
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+                if ("guid".equals(k)) {
+                    return isValidHex(line.substring(eq + 1).trim().toLowerCase(Locale.ROOT), 32);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return false;
     }
 
-    /** Save fingerprint values for the next QQ process start. */
+    /** Save fingerprint values for the next QQ process start, keeping saved model info. */
     public static boolean saveFingerprintValues(Context context, String guid,
                                                 String androidId, String mac, String qimei) {
+        FingerprintValues existing = readFingerprintValuesFile(contextFingerprintValuesFile(context));
+        return saveAllValues(context, guid, androidId, mac, qimei,
+                existing.model, existing.brand, existing.manufacturer, existing.device);
+    }
+
+    /** Save a full fingerprint + model snapshot for the next QQ process start. */
+    public static boolean saveFingerprintValues(Context context, FingerprintValues fp) {
+        if (fp == null) return false;
+        return saveAllValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei,
+                fp.model, fp.brand, fp.manufacturer, fp.device);
+    }
+
+    /** Save model/brand/manufacturer/device only, preserving saved fingerprint IDs. */
+    public static boolean saveModelValues(Context context, String model, String brand,
+                                          String manufacturer, String device) {
+        if (!isValidDeviceValue(model) || !isValidDeviceValue(brand)
+                || !isValidDeviceValue(manufacturer) || !isValidDeviceValue(device)) {
+            return false;
+        }
+        File file = contextFingerprintValuesFile(context);
+        if (file == null) return false;
+        if (file.isFile() && hasSavedFingerprintValues(context)) {
+            FingerprintValues existing = readFingerprintValuesFile(file);
+            return saveAllValues(context, existing.guid, existing.androidId, existing.mac, existing.qimei,
+                    model.trim(), brand.trim(), manufacturer.trim(), device.trim());
+        }
+        return writeModelOnly(file, model.trim(), brand.trim(), manufacturer.trim(), device.trim());
+    }
+
+    private static boolean writeModelOnly(File file, String model, String brand,
+                                          String manufacturer, String device) {
+        FileOutputStream out = null;
+        try {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            String body = "model=" + model + "\n"
+                    + "brand=" + brand + "\n"
+                    + "manufacturer=" + manufacturer + "\n"
+                    + "device=" + device + "\n";
+            out = new FileOutputStream(file, false);
+            out.write(body.getBytes("UTF-8"));
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static boolean saveAllValues(Context context, String guid, String androidId,
+                                         String mac, String qimei, String model, String brand,
+                                         String manufacturer, String device) {
         if (guid != null) guid = guid.trim().toLowerCase(Locale.ROOT);
         if (androidId != null) androidId = androidId.trim().toLowerCase(Locale.ROOT);
         if (mac != null) mac = mac.trim().toLowerCase(Locale.ROOT);
         if (qimei != null) qimei = qimei.trim().toLowerCase(Locale.ROOT);
         if (!isValidHex(guid, 32) || !isValidHex(androidId, 16)
                 || !isValidMac(mac) || !isValidHex(qimei, 40)) {
+            return false;
+        }
+        if (!isValidDeviceValue(model) || !isValidDeviceValue(brand)
+                || !isValidDeviceValue(manufacturer) || !isValidDeviceValue(device)) {
             return false;
         }
         File file = contextFingerprintValuesFile(context);
@@ -352,7 +534,11 @@ public class HookConfig {
             String body = "guid=" + guid + "\n"
                     + "android_id=" + androidId + "\n"
                     + "mac=" + mac + "\n"
-                    + "qimei=" + qimei + "\n";
+                    + "qimei=" + qimei + "\n"
+                    + "model=" + model.trim() + "\n"
+                    + "brand=" + brand.trim() + "\n"
+                    + "manufacturer=" + manufacturer.trim() + "\n"
+                    + "device=" + device.trim() + "\n";
             out = new FileOutputStream(file, false);
             out.write(body.getBytes("UTF-8"));
             out.flush();
@@ -380,18 +566,64 @@ public class HookConfig {
             if (i > 0) mac.append(':');
             mac.append(String.format(Locale.ROOT, "%02x", macBytes[i] & 0xff));
         }
-        return new FingerprintValues(guid, androidId, mac.toString(), qimei);
+        return new FingerprintValues(guid, androidId, mac.toString(), qimei,
+                getActiveModel(), getActiveBrand(), getActiveManufacturer(), getActiveDevice());
     }
 
     public static FingerprintValues getActiveFingerprintValues() {
         return new FingerprintValues(activeFingerprintGuid, activeFingerprintAndroidId,
-                activeFingerprintMac, activeFingerprintQimei);
+                activeFingerprintMac, activeFingerprintQimei,
+                getActiveModel(), getActiveBrand(), getActiveManufacturer(), getActiveDevice());
     }
 
     public static String getFingerprintGuid() { return activeFingerprintGuid; }
     public static String getFingerprintAndroidId() { return activeFingerprintAndroidId; }
     public static String getFingerprintMac() { return activeFingerprintMac; }
     public static String getFingerprintQimei() { return activeFingerprintQimei; }
+
+    /** Model identity active in this process (saved value, else captured real device). */
+    public static String getActiveModel() {
+        return isValidDeviceValue(activeModel) ? activeModel : getRealModel();
+    }
+    public static String getActiveBrand() {
+        return isValidDeviceValue(activeBrand) ? activeBrand : getRealBrand();
+    }
+    public static String getActiveManufacturer() {
+        return isValidDeviceValue(activeManufacturer) ? activeManufacturer : getRealManufacturer();
+    }
+    public static String getActiveDevice() {
+        return isValidDeviceValue(activeDevice) ? activeDevice : getRealDevice();
+    }
+
+    /**
+     * Model identity that QQ should observe when fingerprint-only hooks need a
+     * model value: follow the model-spoof switch, otherwise stay on the real one.
+     */
+    public static String getEffectiveModel() {
+        return ENABLE_MODEL_SPOOF ? getActiveModel() : getRealModel();
+    }
+    public static String getEffectiveBrand() {
+        return ENABLE_MODEL_SPOOF ? getActiveBrand() : getRealBrand();
+    }
+    public static String getEffectiveManufacturer() {
+        return ENABLE_MODEL_SPOOF ? getActiveManufacturer() : getRealManufacturer();
+    }
+    public static String getEffectiveDevice() {
+        return ENABLE_MODEL_SPOOF ? getActiveDevice() : getRealDevice();
+    }
+
+    public static String getRealModel() {
+        return isValidDeviceValue(realDeviceModel) ? realDeviceModel : safeDeviceValue(Build.MODEL, FALLBACK_MODEL);
+    }
+    public static String getRealBrand() {
+        return isValidDeviceValue(realDeviceBrand) ? realDeviceBrand : safeDeviceValue(Build.BRAND, FALLBACK_BRAND);
+    }
+    public static String getRealManufacturer() {
+        return isValidDeviceValue(realDeviceManufacturer) ? realDeviceManufacturer : safeDeviceValue(Build.MANUFACTURER, FALLBACK_MANUFACTURER);
+    }
+    public static String getRealDevice() {
+        return isValidDeviceValue(realDeviceDevice) ? realDeviceDevice : safeDeviceValue(Build.DEVICE, FALLBACK_DEVICE);
+    }
 
     private static String randomHex(SecureRandom random, int len) {
         char[] chars = "0123456789abcdef".toCharArray();
@@ -422,50 +654,35 @@ public class HookConfig {
         return true;
     }
 
+    private static boolean isValidDeviceValue(String v) {
+        if (v == null) return false;
+        String t = v.trim();
+        if (t.isEmpty() || t.length() > 64) return false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < 0x20 || c == '\u007f' || c == '=' || c == '\n' || c == '\r') return false;
+        }
+        return true;
+    }
+
     /** Called from the crash guard: disable fingerprint spoof for the next launch. */
     public static void disableFingerprintSpoofForNextStart(XC_LoadPackage.LoadPackageParam lpparam) {
-        File file = hostFingerprintFile(lpparam);
-        if (file == null) return;
-        FileOutputStream out = null;
-        try {
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                parent.mkdirs();
-            }
-            out = new FileOutputStream(file, false);
-            out.write("0".getBytes("UTF-8"));
-            out.flush();
-        } catch (Throwable ignored) {
-        } finally {
-            if (out != null) {
-                try { out.close(); } catch (Throwable ignored) {}
-            }
-        }
+        writeFlag(hostFile(lpparam, FINGERPRINT_FILE), false);
+    }
+
+    /** Called from the crash guard: disable model spoof for the next launch. */
+    public static void disableModelSpoofForNextStart(XC_LoadPackage.LoadPackageParam lpparam) {
+        writeFlag(hostFile(lpparam, MODEL_SPOOF_FILE), false);
     }
 
     /** Persist fingerprint switch for the next QQ process start. */
     public static boolean saveFingerprintSpoof(Context context, boolean enabled) {
-        File file = contextFingerprintFile(context);
-        if (file == null) return false;
-        FileOutputStream out = null;
-        try {
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                parent.mkdirs();
-            }
-            out = new FileOutputStream(file, false);
-            out.write((enabled ? "1" : "0").getBytes("UTF-8"));
-            out.flush();
-            return true;
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            if (out != null) {
-                try { out.close(); } catch (Throwable ignored) {}
-            }
-        }
+        return writeFlag(contextFile(context, FINGERPRINT_FILE), enabled);
+    }
+
+    /** Persist model switch for the next QQ process start. */
+    public static boolean saveModelSpoof(Context context, boolean enabled) {
+        return writeFlag(contextFile(context, MODEL_SPOOF_FILE), enabled);
     }
 
     public static ClassLoader getClassLoader() {

@@ -152,6 +152,29 @@ Java_io_github_xalsace_qqbypass_NativeBypass_notifyDetectionNative(
 }
 
 /**
+ * Configure model spoof for the native __system_property_get hook.
+ * Called from Java before install_hooks_thread() runs.
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_xalsace_qqbypass_NativeBypass_setModelSpoofNative(
+    JNIEnv* env, jclass clazz, jstring model, jstring brand,
+    jstring manufacturer, jstring device, jboolean enabled) {
+
+    const char* model_str = model ? env->GetStringUTFChars(model, nullptr) : nullptr;
+    const char* brand_str = brand ? env->GetStringUTFChars(brand, nullptr) : nullptr;
+    const char* manufacturer_str = manufacturer ? env->GetStringUTFChars(manufacturer, nullptr) : nullptr;
+    const char* device_str = device ? env->GetStringUTFChars(device, nullptr) : nullptr;
+
+    hook_libc::set_model_spoof(model_str, brand_str, manufacturer_str, device_str,
+                               enabled == JNI_TRUE);
+
+    if (model_str) env->ReleaseStringUTFChars(model, model_str);
+    if (brand_str) env->ReleaseStringUTFChars(brand, brand_str);
+    if (manufacturer_str) env->ReleaseStringUTFChars(manufacturer, manufacturer_str);
+    if (device_str) env->ReleaseStringUTFChars(device, device_str);
+}
+
+/**
  * Check if specific hook is active
  */
 extern "C" JNIEXPORT jboolean JNICALL

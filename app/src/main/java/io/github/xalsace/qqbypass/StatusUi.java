@@ -123,6 +123,9 @@ public final class StatusUi {
         section(root, "设备指纹修改（Tablet 同款）");
         fingerprintSection(root);
 
+        section(root, "机型校准（独立开关）");
+        modelSection(root);
+
         section(root, "最近日志");
         root.addView(logView());
 
@@ -424,6 +427,90 @@ public final class StatusUi {
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
         root.addView(hint);
+    }
+
+    private void modelSection(LinearLayout root) {
+        boolean active = HookConfig.ENABLE_MODEL_SPOOF;
+        boolean saved = HookConfig.readSavedModelSpoof(context);
+        statusRow(root, "当前生效", active
+                ? "已开启：统一覆盖 Build / SystemProperties / Pandora / http.agent / Native"
+                : "已关闭：保持真实机型，不安装机型 Hook");
+        if (active != saved) {
+            statusRow(root, "待生效（重启 QQ 后）", saved ? "开启" : "关闭");
+        }
+
+        HookConfig.FingerprintValues savedVals = HookConfig.readSavedFingerprintValues(context);
+        statusRow(root, "已保存机型（开启并重启 QQ 后生效）",
+                "MODEL: " + savedVals.model
+                + "\nBRAND: " + savedVals.brand
+                + "\nMANUFACTURER: " + savedVals.manufacturer
+                + "\nDEVICE: " + savedVals.device);
+        statusRow(root, "真实机型（启动时采集）",
+                "MODEL: " + HookConfig.getRealModel()
+                + "\nBRAND: " + HookConfig.getRealBrand()
+                + "\nMANUFACTURER: " + HookConfig.getRealManufacturer()
+                + "\nDEVICE: " + HookConfig.getRealDevice());
+        HookConfig.FingerprintValues activeVals = HookConfig.getActiveFingerprintValues();
+        statusRow(root, "当前进程生效机型", active
+                ? "MODEL: " + activeVals.model
+                    + "\nBRAND: " + activeVals.brand
+                    + "\nMANUFACTURER: " + activeVals.manufacturer
+                    + "\nDEVICE: " + activeVals.device
+                : "未开启，正在使用真实机型");
+
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(2));
+        row.addView(smallButton("开启机型校准", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectModelSpoof(true); }
+        }));
+        row.addView(smallButton("关闭机型校准", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectModelSpoof(false); }
+        }));
+        root.addView(row);
+
+        LinearLayout restoreRow = new LinearLayout(context);
+        restoreRow.setOrientation(LinearLayout.HORIZONTAL);
+        restoreRow.setPadding(0, dp(2), 0, dp(2));
+        restoreRow.addView(smallButton("恢复真实机型", new View.OnClickListener() {
+            @Override public void onClick(View v) { restoreRealModel(); }
+        }));
+        root.addView(restoreRow);
+
+        TextView hint = new TextView(context);
+        hint.setText("默认关闭。开启后会统一覆盖 android.os.Build、SystemProperties、Pandora DeviceInfoMonitor、"
+                + "http.agent 以及 Native __system_property_get，避免只改一层出现跨层不一致。"
+                + "默认使用启动时采集的真实机型；不要和 QFun 的机型伪装同时开启，也不建议随机假机型。"
+                + "需强停并重启 QQ 生效；若发生未捕获闪退，下次启动会自动关闭开关。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(Color.parseColor("#757575"));
+        hint.setPadding(0, dp(2), 0, dp(4));
+        root.addView(hint);
+    }
+
+    private void selectModelSpoof(boolean enabled) {
+        if (!HookConfig.saveModelSpoof(context, enabled)) {
+            Toast.makeText(context, "保存机型校准开关失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, enabled
+                ? "已开启机型校准，请强停并重启 QQ 生效"
+                : "已关闭机型校准，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
+        reopen();
+    }
+
+    private void restoreRealModel() {
+        String model = HookConfig.getRealModel();
+        String brand = HookConfig.getRealBrand();
+        String manufacturer = HookConfig.getRealManufacturer();
+        String device = HookConfig.getRealDevice();
+        if (!HookConfig.saveModelValues(context, model, brand, manufacturer, device)) {
+            Toast.makeText(context, "保存真实机型失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, "已恢复真实机型 " + model + "，强停重启 QQ 后生效",
+                Toast.LENGTH_LONG).show();
+        reopen();
     }
 
     private void selectFingerprintSpoof(boolean enabled) {

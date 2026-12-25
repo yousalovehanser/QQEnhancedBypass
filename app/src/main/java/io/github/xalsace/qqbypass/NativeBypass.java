@@ -134,6 +134,20 @@ public class NativeBypass {
         }
     }
 
+    /**
+     * Set model identity for the native __system_property_get hook.
+     * Must be called before the native hook installation thread runs.
+     */
+    public static void setModelSpoof(String model, String brand,
+                                     String manufacturer, String device, boolean enabled) {
+        if (!libraryLoaded) return;
+        try {
+            setModelSpoofNative(model, brand, manufacturer, device, enabled);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to set native model spoof: " + t.getMessage());
+        }
+    }
+
     // Native methods
     private static native void initNativeHooksNative();
     private static native boolean isHooksInstalledNative();
@@ -141,4 +155,7 @@ public class NativeBypass {
     private static native void notifyDetectionNative(String event, String data);
     private static native boolean isHookActiveNative(String hookName);
     private static native String getHookStatisticsNative();
+    private static native void setModelSpoofNative(String model, String brand,
+                                                   String manufacturer, String device,
+                                                   boolean enabled);
 }

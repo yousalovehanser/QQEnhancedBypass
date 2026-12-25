@@ -252,7 +252,7 @@ public final class DeviceIdentitySpoofHook {
 
                 String ua = "Dalvik/" + vmVersion
                         + " (Linux; U; Android " + Build.VERSION.RELEASE
-                        + "; " + Build.MODEL + " Build/" + Build.ID + ")";
+                        + "; " + HookConfig.getEffectiveModel() + " Build/" + Build.ID + ")";
                 if (!httpAgentLogged) {
                     httpAgentLogged = true;
                     XposedEntry.log("System.getProperty(http.agent) rebuilt -> " + ua);
@@ -264,16 +264,16 @@ public final class DeviceIdentitySpoofHook {
 
     private static void installDeviceMonitor() {
         hookMonitorString("getModel", new ValueProvider() {
-            public String get() { return Build.MODEL; }
+            public String get() { return HookConfig.getEffectiveModel(); }
         });
         hookMonitorString("getBrand", new ValueProvider() {
-            public String get() { return Build.BRAND; }
+            public String get() { return HookConfig.getEffectiveBrand(); }
         });
         hookMonitorString("getManufacturer", new ValueProvider() {
-            public String get() { return Build.MANUFACTURER; }
+            public String get() { return HookConfig.getEffectiveManufacturer(); }
         });
         hookMonitorString("getDevice", new ValueProvider() {
-            public String get() { return Build.DEVICE; }
+            public String get() { return HookConfig.getEffectiveDevice(); }
         });
     }
 
