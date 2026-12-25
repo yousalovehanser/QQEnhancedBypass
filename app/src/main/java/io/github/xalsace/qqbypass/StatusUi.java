@@ -376,7 +376,7 @@ public final class StatusUi {
         boolean active = HookConfig.ENABLE_FINGERPRINT_SPOOF;
         boolean saved = HookConfig.readSavedFingerprintSpoof(context);
         statusRow(root, "当前生效", active
-                ? "已开启：替换 wlogin guid/mac/android_id + Qimei + http.agent"
+                ? "已开启：替换 wlogin guid/mac/android_id + Qimei + OAID/序列号/IMEI + http.agent"
                 : "已关闭：保持真实设备指纹，不安装设备指纹 Hook");
         if (active != saved) {
             statusRow(root, "待生效（重启 QQ 后）", saved ? "开启" : "关闭");
@@ -387,20 +387,34 @@ public final class StatusUi {
                 "GUID: " + savedVals.guid
                 + "\nandroid_id: " + savedVals.androidId
                 + "\nMAC: " + savedVals.mac
-                + "\nQimei: " + savedVals.qimei);
+                + "\nQimei: " + savedVals.qimei
+                + "\nOAID: " + savedVals.oaid
+                + "\nSERIAL: " + savedVals.serial
+                + "\nIMEI: " + savedVals.imei);
         if (active) {
             HookConfig.FingerprintValues activeVals = HookConfig.getActiveFingerprintValues();
             statusRow(root, "当前进程生效指纹", "GUID: " + activeVals.guid
                     + "\nandroid_id: " + activeVals.androidId
                     + "\nMAC: " + activeVals.mac
-                    + "\nQimei: " + activeVals.qimei);
+                    + "\nQimei: " + activeVals.qimei
+                    + "\nOAID: " + activeVals.oaid
+                    + "\nSERIAL: " + activeVals.serial
+                    + "\nIMEI: " + activeVals.imei);
         } else {
             statusRow(root, "当前进程生效指纹", "未开启，正在使用真实设备指纹");
         }
 
+        LinearLayout newDeviceRow = new LinearLayout(context);
+        newDeviceRow.setOrientation(LinearLayout.HORIZONTAL);
+        newDeviceRow.setPadding(0, dp(4), 0, dp(2));
+        newDeviceRow.addView(smallButton("一键生成新设备（保持真实机型）", new View.OnClickListener() {
+            @Override public void onClick(View v) { createNewDevice(); }
+        }));
+        root.addView(newDeviceRow);
+
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(2));
+        row.setPadding(0, dp(2), 0, dp(2));
         row.addView(smallButton("开启指纹修改", new View.OnClickListener() {
             @Override public void onClick(View v) { selectFingerprintSpoof(true); }
         }));
@@ -421,10 +435,10 @@ public final class StatusUi {
         root.addView(fpRow);
 
         TextView hint = new TextView(context);
-        hint.setText("「随机生成一套指纹」会重新生成 GUID / android_id / MAC / Qimei 并直接开启指纹修改，"
-                + "对应 WeChatTablet 的一键随机；首次开启也会自动随机一套，不会使用多人共用的固定值。"
-                + "需强停并重启 QQ 生效；关闭后恢复真实设备指纹。"
-                + "若开启后发生未捕获闪退，下次启动会自动关闭开关避免循环闪退。");
+        hint.setText("「一键生成新设备」会保持真实机型，同时整组随机并原子保存 GUID / android_id / MAC / "
+                + "Qimei / OAID / 序列号 / IMEI，强制关闭机型校准并开启指纹修改，让服务端把本次登录视为同型号的新设备。"
+                + "「随机生成一套指纹」也覆盖同样 7 项标识但保留当前机型设置；首次开启自动随机一套，不会使用固定默认值。"
+                + "需强停并重启 QQ 生效；关闭后恢复真实设备指纹。若发生未捕获闪退，下次启动会自动关闭开关。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
@@ -593,11 +607,21 @@ public final class StatusUi {
         reopen();
     }
 
+    private void createNewDevice() {
+        if (!HookConfig.saveNewDeviceIdentity(context)) {
+            Toast.makeText(context, "生成新设备身份失败", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(context, "已生成新设备身份（保持真实机型），已开启指纹修改并关闭机型校准；"
+                + "请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
+        reopen();
+    }
+
     private void selectFingerprintSpoof(boolean enabled) {
         boolean autoRandomized = false;
         if (enabled && !HookConfig.hasSavedFingerprintValues(context)) {
             HookConfig.FingerprintValues fp = HookConfig.generateRandomFingerprint();
-            if (!HookConfig.saveFingerprintValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei)) {
+            if (!HookConfig.saveFingerprintValues(context, fp)) {
                 Toast.makeText(context, "生成随机指纹失败", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -618,7 +642,7 @@ public final class StatusUi {
 
     private void randomizeFingerprint() {
         HookConfig.FingerprintValues fp = HookConfig.generateRandomFingerprint();
-        if (!HookConfig.saveFingerprintValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei)) {
+        if (!HookConfig.saveFingerprintValues(context, fp)) {
             Toast.makeText(context, "保存随机指纹失败", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -633,7 +657,7 @@ public final class StatusUi {
 
     private void resetFingerprint() {
         HookConfig.FingerprintValues fp = HookConfig.FingerprintValues.defaults();
-        if (!HookConfig.saveFingerprintValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei)) {
+        if (!HookConfig.saveFingerprintValues(context, fp)) {
             Toast.makeText(context, "恢复默认指纹失败", Toast.LENGTH_SHORT).show();
             return;
         }

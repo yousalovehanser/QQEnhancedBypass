@@ -2,6 +2,7 @@ package io.github.xalsace.qqbypass.hooks;
 
 import android.os.Build;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -49,14 +50,16 @@ public final class DeviceIdentitySpoofHook {
         installCrashGuard(lpparam);
         installWLoginSpoof(lpparam, fp);
         installQimeiSpoof(lpparam, fp.qimei);
-        installAndroidIdSpoof(fp.androidId);
+        installAndroidIdSpoof(fp);
+        installAdditionalIdentifiers(fp);
         installHttpAgent();
         installDeviceMonitor();
         installMonitorReporter();
         installQSecSocketStatus(lpparam);
         HookConfig.loadPackageParam = lpparam;
         XposedEntry.log("Device fingerprint spoof armed: guid=" + fp.guid
-                + ", androidId=" + fp.androidId + ", mac=" + fp.mac);
+                + ", androidId=" + fp.androidId + ", mac=" + fp.mac
+                + ", oaid=" + fp.oaid + ", serial=" + fp.serial + ", imei=" + fp.imei);
     }
 
     /**
@@ -222,7 +225,7 @@ public final class DeviceIdentitySpoofHook {
 
     // ------------------------------------------------------------ Settings.Secure
 
-    private static void installAndroidIdSpoof(final String androidIdValue) {
+    private static void installAndroidIdSpoof(final HookConfig.FingerprintValues fp) {
         HookUtils.hookAllMethods("android.provider.Settings$Secure", "getString",
                 new XC_MethodHook() {
                     @Override
@@ -232,11 +235,87 @@ public final class DeviceIdentitySpoofHook {
                         for (int i = param.args.length - 1; i >= 0; i--) {
                             if (param.args[i] instanceof String) { key = (String) param.args[i]; break; }
                         }
-                        if ("android_id".equals(key)) {
-                            param.setResult(androidIdValue);
+                        if (key == null) return;
+                        if ("android_id".equalsIgnoreCase(key)) {
+                            param.setResult(fp.androidId);
+                        } else if ("oaid".equalsIgnoreCase(key)) {
+                            param.setResult(fp.oaid);
                         }
                     }
                 });
+    }
+
+    /**
+     * Cover the remaining stable device identifiers that QQ/Pandora can cross-check
+     * against Wlogin: OAID, serial number and IMEI. Values come from the same
+     * fingerprint file snapshot so a new-device identity is all-or-nothing.
+     */
+    private static void installAdditionalIdentifiers(final HookConfig.FingerprintValues fp) {
+        // Build.SERIAL field + Build.getSerial()
+        try {
+            Field serialField = Build.class.getField("SERIAL");
+            serialField.setAccessible(true);
+            serialField.set(null, fp.serial);
+            XposedEntry.log("Fingerprint spoof Build.SERIAL field set");
+        } catch (Throwable t) {
+            XposedEntry.log("Fingerprint spoof Build.SERIAL field skipped: " + t);
+        }
+        HookUtils.hookMethod(Build.class, "getSerial", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                param.setResult(fp.serial);
+            }
+        });
+
+        // SystemProperties serial props
+        HookUtils.hookAllMethods("android.os.SystemProperties", "get", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                if (param.args == null || param.args.length == 0) return;
+                if (!(param.args[0] instanceof String)) return;
+                String key = (String) param.args[0];
+                if ("ro.serialno".equals(key) || "ro.boot.serialno".equals(key)
+                        || "persist.sys.serialno".equals(key) || "gsm.serial".equals(key)) {
+                    param.setResult(fp.serial);
+                }
+            }
+        });
+
+        // Telephony identifiers: IMEI / legacy device id
+        for (String method : new String[]{"getImei", "getDeviceId"}) {
+            HookUtils.hookAllMethods("android.telephony.TelephonyManager", method,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                            if (param.getResult() instanceof String) {
+                                param.setResult(fp.imei);
+                            }
+                        }
+                    });
+        }
+
+        // Pandora DeviceInfoMonitor additional getters
+        hookMonitorString("getImei", new ValueProvider() {
+            public String get() { return fp.imei; }
+        });
+        hookMonitorString("getSerial", new ValueProvider() {
+            public String get() { return fp.serial; }
+        });
+        hookMonitorString("getOAID", new ValueProvider() {
+            public String get() { return fp.oaid; }
+        });
+        hookMonitorString("getOaid", new ValueProvider() {
+            public String get() { return fp.oaid; }
+        });
+        hookMonitorString("getAndroidId", new ValueProvider() {
+            public String get() { return fp.androidId; }
+        });
+        hookMonitorString("getMacAddress", new ValueProvider() {
+            public String get() { return fp.mac; }
+        });
+        hookMonitorString("getMac", new ValueProvider() {
+            public String get() { return fp.mac; }
+        });
     }
 
     // ------------------------------------------------------------ PR #5 linked hooks

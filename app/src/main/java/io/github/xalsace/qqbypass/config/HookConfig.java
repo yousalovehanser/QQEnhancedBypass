@@ -8,6 +8,8 @@ import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Locale;
 
@@ -37,6 +39,9 @@ public class HookConfig {
     public static final String DEFAULT_FINGERPRINT_ANDROID_ID = "b3d5f7a90c1e2f46";
     public static final String DEFAULT_FINGERPRINT_MAC = "12:34:56:78:9a:bc";
     public static final String DEFAULT_FINGERPRINT_QIMEI = "7d2e4f6a8b0c1d3e5f7a9b1c2d4e6f8a0b2c4d6e";
+    public static final String DEFAULT_FINGERPRINT_OAID = "0123456789abcdef0123456789abcdef";
+    public static final String DEFAULT_FINGERPRINT_SERIAL = "V2337A00000001";
+    public static final String DEFAULT_FINGERPRINT_IMEI = "861234567890120";
 
     // Fallbacks used only if Build fields cannot be read.
     private static final String FALLBACK_MODEL = "V2337A";
@@ -82,6 +87,9 @@ public class HookConfig {
     private static volatile String activeFingerprintAndroidId = DEFAULT_FINGERPRINT_ANDROID_ID;
     private static volatile String activeFingerprintMac = DEFAULT_FINGERPRINT_MAC;
     private static volatile String activeFingerprintQimei = DEFAULT_FINGERPRINT_QIMEI;
+    private static volatile String activeFingerprintOaid = DEFAULT_FINGERPRINT_OAID;
+    private static volatile String activeFingerprintSerial = DEFAULT_FINGERPRINT_SERIAL;
+    private static volatile String activeFingerprintImei = DEFAULT_FINGERPRINT_IMEI;
     private static volatile String activeModel = null;
     private static volatile String activeBrand = null;
     private static volatile String activeManufacturer = null;
@@ -93,17 +101,24 @@ public class HookConfig {
         public final String androidId;
         public final String mac;
         public final String qimei;
+        public final String oaid;
+        public final String serial;
+        public final String imei;
         public final String model;
         public final String brand;
         public final String manufacturer;
         public final String device;
 
         public FingerprintValues(String guid, String androidId, String mac, String qimei,
+                                 String oaid, String serial, String imei,
                                  String model, String brand, String manufacturer, String device) {
             this.guid = guid;
             this.androidId = androidId;
             this.mac = mac;
             this.qimei = qimei;
+            this.oaid = oaid;
+            this.serial = serial;
+            this.imei = imei;
             this.model = model;
             this.brand = brand;
             this.manufacturer = manufacturer;
@@ -113,6 +128,7 @@ public class HookConfig {
         public static FingerprintValues defaults() {
             return new FingerprintValues(DEFAULT_FINGERPRINT_GUID, DEFAULT_FINGERPRINT_ANDROID_ID,
                     DEFAULT_FINGERPRINT_MAC, DEFAULT_FINGERPRINT_QIMEI,
+                    DEFAULT_FINGERPRINT_OAID, DEFAULT_FINGERPRINT_SERIAL, DEFAULT_FINGERPRINT_IMEI,
                     getRealModel(), getRealBrand(), getRealManufacturer(), getRealDevice());
         }
     }
@@ -372,6 +388,9 @@ public class HookConfig {
         activeFingerprintAndroidId = v.androidId;
         activeFingerprintMac = v.mac;
         activeFingerprintQimei = v.qimei;
+        activeFingerprintOaid = v.oaid;
+        activeFingerprintSerial = v.serial;
+        activeFingerprintImei = v.imei;
         activeModel = v.model;
         activeBrand = v.brand;
         activeManufacturer = v.manufacturer;
@@ -380,6 +399,7 @@ public class HookConfig {
 
     private static FingerprintValues readFingerprintValuesFile(File file) {
         String guid = null, androidId = null, mac = null, qimei = null;
+        String oaid = null, serial = null, imei = null;
         String model = null, brand = null, manufacturer = null, device = null;
         if (file != null && file.exists()) {
             BufferedReader reader = null;
@@ -396,6 +416,9 @@ public class HookConfig {
                     else if ("android_id".equals(k)) androidId = v.toLowerCase(Locale.ROOT);
                     else if ("mac".equals(k)) mac = v.toLowerCase(Locale.ROOT);
                     else if ("qimei".equals(k)) qimei = v.toLowerCase(Locale.ROOT);
+                    else if ("oaid".equals(k)) oaid = v.toLowerCase(Locale.ROOT);
+                    else if ("serial".equals(k)) serial = v;
+                    else if ("imei".equals(k)) imei = v;
                     else if ("model".equals(k)) model = v;
                     else if ("brand".equals(k)) brand = v;
                     else if ("manufacturer".equals(k)) manufacturer = v;
@@ -408,11 +431,15 @@ public class HookConfig {
                 }
             }
         }
+        String useGuid = isValidHex(guid, 32) ? guid : DEFAULT_FINGERPRINT_GUID;
         return new FingerprintValues(
-                isValidHex(guid, 32) ? guid : DEFAULT_FINGERPRINT_GUID,
+                useGuid,
                 isValidHex(androidId, 16) ? androidId : DEFAULT_FINGERPRINT_ANDROID_ID,
                 isValidMac(mac) ? mac : DEFAULT_FINGERPRINT_MAC,
                 isValidHex(qimei, 40) ? qimei : DEFAULT_FINGERPRINT_QIMEI,
+                isValidHex(oaid, 32) ? oaid : deriveHex(useGuid + "|oaid", 32),
+                isValidSerial(serial) ? serial : deriveSerial(useGuid),
+                isValidImei(imei) ? imei : deriveImei(useGuid),
                 isValidDeviceValue(model) ? model : getRealModel(),
                 isValidDeviceValue(brand) ? brand : getRealBrand(),
                 isValidDeviceValue(manufacturer) ? manufacturer : getRealManufacturer(),
@@ -454,6 +481,7 @@ public class HookConfig {
                                                 String androidId, String mac, String qimei) {
         FingerprintValues existing = readFingerprintValuesFile(contextFingerprintValuesFile(context));
         return saveAllValues(context, guid, androidId, mac, qimei,
+                existing.oaid, existing.serial, existing.imei,
                 existing.model, existing.brand, existing.manufacturer, existing.device);
     }
 
@@ -461,6 +489,7 @@ public class HookConfig {
     public static boolean saveFingerprintValues(Context context, FingerprintValues fp) {
         if (fp == null) return false;
         return saveAllValues(context, fp.guid, fp.androidId, fp.mac, fp.qimei,
+                fp.oaid, fp.serial, fp.imei,
                 fp.model, fp.brand, fp.manufacturer, fp.device);
     }
 
@@ -476,6 +505,7 @@ public class HookConfig {
         if (file.isFile() && hasSavedFingerprintValues(context)) {
             FingerprintValues existing = readFingerprintValuesFile(file);
             return saveAllValues(context, existing.guid, existing.androidId, existing.mac, existing.qimei,
+                    existing.oaid, existing.serial, existing.imei,
                     model.trim(), brand.trim(), manufacturer.trim(), device.trim());
         }
         return writeModelOnly(file, model.trim(), brand.trim(), manufacturer.trim(), device.trim());
@@ -508,14 +538,19 @@ public class HookConfig {
     }
 
     private static boolean saveAllValues(Context context, String guid, String androidId,
-                                         String mac, String qimei, String model, String brand,
+                                         String mac, String qimei, String oaid, String serial,
+                                         String imei, String model, String brand,
                                          String manufacturer, String device) {
         if (guid != null) guid = guid.trim().toLowerCase(Locale.ROOT);
         if (androidId != null) androidId = androidId.trim().toLowerCase(Locale.ROOT);
         if (mac != null) mac = mac.trim().toLowerCase(Locale.ROOT);
         if (qimei != null) qimei = qimei.trim().toLowerCase(Locale.ROOT);
+        if (oaid != null) oaid = oaid.trim().toLowerCase(Locale.ROOT);
+        if (serial != null) serial = serial.trim();
+        if (imei != null) imei = imei.trim();
         if (!isValidHex(guid, 32) || !isValidHex(androidId, 16)
-                || !isValidMac(mac) || !isValidHex(qimei, 40)) {
+                || !isValidMac(mac) || !isValidHex(qimei, 40)
+                || !isValidHex(oaid, 32) || !isValidSerial(serial) || !isValidImei(imei)) {
             return false;
         }
         if (!isValidDeviceValue(model) || !isValidDeviceValue(brand)
@@ -535,6 +570,9 @@ public class HookConfig {
                     + "android_id=" + androidId + "\n"
                     + "mac=" + mac + "\n"
                     + "qimei=" + qimei + "\n"
+                    + "oaid=" + oaid + "\n"
+                    + "serial=" + serial + "\n"
+                    + "imei=" + imei + "\n"
                     + "model=" + model.trim() + "\n"
                     + "brand=" + brand.trim() + "\n"
                     + "manufacturer=" + manufacturer.trim() + "\n"
@@ -552,12 +590,38 @@ public class HookConfig {
         }
     }
 
-    /** Generate a fresh realistic-looking set: 32-hex guid, 16-hex android_id, unicast MAC, 40-hex Qimei. */
+    /** Generate a fresh realistic-looking set for the current model (keeps active model values). */
     public static FingerprintValues generateRandomFingerprint() {
+        return generateRandomValues(getActiveModel(), getActiveBrand(),
+                getActiveManufacturer(), getActiveDevice());
+    }
+
+    /**
+     * One-click new device: keep the real hardware model (V2337A) so Build/props stay
+     * self-consistent, while rotating all software identity identifiers together.
+     */
+    public static FingerprintValues generateNewDeviceIdentity() {
+        return generateRandomValues(getRealModel(), getRealBrand(),
+                getRealManufacturer(), getRealDevice());
+    }
+
+    /** Generate and persist a new-device identity, enable fingerprint spoof, keep model spoof off. */
+    public static boolean saveNewDeviceIdentity(Context context) {
+        FingerprintValues fp = generateNewDeviceIdentity();
+        if (!saveFingerprintValues(context, fp)) return false;
+        if (!saveModelSpoof(context, false)) return false;
+        return saveFingerprintSpoof(context, true);
+    }
+
+    private static FingerprintValues generateRandomValues(String model, String brand,
+                                                          String manufacturer, String device) {
         SecureRandom random = new SecureRandom();
         String guid = randomHex(random, 32);
         String androidId = randomHex(random, 16);
         String qimei = randomHex(random, 40);
+        String oaid = randomHex(random, 32);
+        String serial = randomSerial(random);
+        String imei = randomImei(random);
         byte[] macBytes = new byte[6];
         random.nextBytes(macBytes);
         macBytes[0] = (byte) ((macBytes[0] & 0xfe) | 0x02); // unicast, locally administered
@@ -567,12 +631,13 @@ public class HookConfig {
             mac.append(String.format(Locale.ROOT, "%02x", macBytes[i] & 0xff));
         }
         return new FingerprintValues(guid, androidId, mac.toString(), qimei,
-                getActiveModel(), getActiveBrand(), getActiveManufacturer(), getActiveDevice());
+                oaid, serial, imei, model, brand, manufacturer, device);
     }
 
     public static FingerprintValues getActiveFingerprintValues() {
         return new FingerprintValues(activeFingerprintGuid, activeFingerprintAndroidId,
                 activeFingerprintMac, activeFingerprintQimei,
+                activeFingerprintOaid, activeFingerprintSerial, activeFingerprintImei,
                 getActiveModel(), getActiveBrand(), getActiveManufacturer(), getActiveDevice());
     }
 
@@ -580,6 +645,9 @@ public class HookConfig {
     public static String getFingerprintAndroidId() { return activeFingerprintAndroidId; }
     public static String getFingerprintMac() { return activeFingerprintMac; }
     public static String getFingerprintQimei() { return activeFingerprintQimei; }
+    public static String getFingerprintOaid() { return activeFingerprintOaid; }
+    public static String getFingerprintSerial() { return activeFingerprintSerial; }
+    public static String getFingerprintImei() { return activeFingerprintImei; }
 
     /** Model identity active in this process (saved value, else captured real device). */
     public static String getActiveModel() {
@@ -639,6 +707,82 @@ public class HookConfig {
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
         }
         return true;
+    }
+
+    private static String randomSerial(SecureRandom random) {
+        return "V2337A" + randomHex(random, 8).toUpperCase(Locale.ROOT);
+    }
+
+    private static String randomImei(SecureRandom random) {
+        StringBuilder base = new StringBuilder("86");
+        for (int i = 0; i < 12; i++) base.append(random.nextInt(10));
+        return base.toString() + luhnCheckDigit(base.toString());
+    }
+
+    private static String luhnCheckDigit(String base14) {
+        String full = base14 + "0";
+        int sum = 0;
+        for (int i = 0; i < full.length(); i++) {
+            int d = full.charAt(full.length() - 1 - i) - '0';
+            if (i % 2 == 1) { d *= 2; if (d > 9) d -= 9; }
+            sum += d;
+        }
+        return String.valueOf((10 - (sum % 10)) % 10);
+    }
+
+    private static boolean isValidImei(String v) {
+        if (v == null || v.length() != 15) return false;
+        int sum = 0;
+        for (int i = 0; i < 15; i++) {
+            char c = v.charAt(i);
+            if (c < '0' || c > '9') return false;
+            int d = c - '0';
+            int pos = 14 - i;
+            if (pos % 2 == 1) { d *= 2; if (d > 9) d -= 9; }
+            sum += d;
+        }
+        return sum % 10 == 0;
+    }
+
+    private static boolean isValidSerial(String v) {
+        if (v == null) return false;
+        String t = v.trim();
+        if (t.length() < 6 || t.length() > 32) return false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String deriveHex(String seed, int len) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(seed.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) {
+                sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+                if (sb.length() >= len) break;
+            }
+            return sb.substring(0, len);
+        } catch (Throwable t) {
+            return DEFAULT_FINGERPRINT_OAID;
+        }
+    }
+
+    private static String deriveSerial(String guid) {
+        return "V2337A" + deriveHex(guid + "|serial", 8).toUpperCase(Locale.ROOT);
+    }
+
+    private static String deriveImei(String guid) {
+        String hex = deriveHex(guid + "|imei", 24);
+        StringBuilder base = new StringBuilder("86");
+        for (int i = 0; i < 12; i++) {
+            base.append(Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16) % 10);
+        }
+        return base.toString() + luhnCheckDigit(base.toString());
     }
 
     private static boolean isValidMac(String v) {

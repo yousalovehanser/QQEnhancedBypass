@@ -117,6 +117,17 @@ public final class ModuleStatus {
                     .append(", DEVICE=").append(HookConfig.getActiveDevice()).append("）");
         }
         sb.append('\n');
+        if (HookConfig.ENABLE_FINGERPRINT_SPOOF) {
+            try {
+                sb.append("生效指纹：guid=").append(HookConfig.getFingerprintGuid())
+                        .append(", android_id=").append(HookConfig.getFingerprintAndroidId())
+                        .append(", mac=").append(HookConfig.getFingerprintMac())
+                        .append(", qimei=").append(HookConfig.getFingerprintQimei())
+                        .append(", oaid=").append(HookConfig.getFingerprintOaid())
+                        .append(", serial=").append(HookConfig.getFingerprintSerial())
+                        .append(", imei=").append(HookConfig.getFingerprintImei()).append('\n');
+            } catch (Throwable ignored) {}
+        }
 
         try {
             sb.append("保护等级：").append(UnifiedHookCoordinator.getProtectionLevel()).append('\n');
