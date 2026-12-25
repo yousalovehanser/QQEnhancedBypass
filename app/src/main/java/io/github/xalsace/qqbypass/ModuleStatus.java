@@ -216,6 +216,8 @@ public final class ModuleStatus {
                 || l.contains("w21")
                 || l.contains("kick_to_login")
                 || l.contains("[diag] execstartactivity")
+                || (l.contains("[diag] notification posted")
+                        && (l.contains("下线") || l.contains("失效") || l.contains("异常")))
                 || l.contains("[diag] jump to login")
                 || l.contains("[diag] loginactivity.oncreate")
                 || l.contains("[diag] loginactivity.onnewintent")

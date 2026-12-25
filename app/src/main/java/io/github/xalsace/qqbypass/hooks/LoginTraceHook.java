@@ -1,6 +1,8 @@
 package io.github.xalsace.qqbypass.hooks;
 
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.os.Bundle;
 
@@ -57,11 +59,16 @@ public class LoginTraceHook {
             XposedEntry.log("[DIAG] execStartActivity hook failed: " + t);
         }
         try {
+            hookNotificationPost();
+        } catch (Throwable t) {
+            XposedEntry.log("[DIAG] notification hook failed: " + t);
+        }
+        try {
             hookMsfLogoutSignals();
         } catch (Throwable t) {
             XposedEntry.log("[DIAG] MsfCore logout hook failed: " + t);
         }
-        XposedEntry.log("[DIAG] login trace diagnostics armed (v4)");
+        XposedEntry.log("[DIAG] login trace diagnostics armed (v5)");
     }
 
     // ==================== LoginActivity lifecycle + activity flow ====================
@@ -253,6 +260,71 @@ public class LoginTraceHook {
             }
         }
         XposedEntry.log("[DIAG] execStartActivity trace hooks: " + hooked);
+    }
+
+    // ==================== NotificationManager.notify -> kick notice ====================
+    // The 1.0.31 log showed the ACCOUNT_KICKED login page was opened from a
+    // system notification click (entrance=6, key_notification_click_action=true,
+    // param_notifyid=275) with no startActivity trace: when QQ is in background
+    // the kick is delivered as a "下线通知" notification. Hook notify() to catch
+    // the moment that notification is posted and record the QQ caller stack.
+
+    private static void hookNotificationPost() {
+        Class<?> nm = XposedHelpers.findClassIfExists("android.app.NotificationManager", null);
+        if (nm == null) {
+            XposedEntry.log("[DIAG] NotificationManager not found, skip notification trace");
+            return;
+        }
+        int hooked = 0;
+        for (final Method m : nm.getDeclaredMethods()) {
+            if (!"notify".equals(m.getName())) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            int notifIdx = -1;
+            for (int i = 0; i < pts.length; i++) {
+                if (pts[i] == Notification.class) { notifIdx = i; break; }
+            }
+            if (notifIdx < 0) continue;
+            final int idx = notifIdx;
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            if (p.args == null || p.args.length <= idx) return;
+                            Object n = p.args[idx];
+                            if (!(n instanceof Notification)) return;
+                            Notification notif = (Notification) n;
+                            Bundle ex = notif.extras;
+                            CharSequence title = ex == null ? null
+                                    : ex.getCharSequence(Notification.EXTRA_TITLE);
+                            CharSequence text = ex == null ? null
+                                    : ex.getCharSequence(Notification.EXTRA_TEXT);
+                            String t = title == null ? "" : title.toString();
+                            String tx = text == null ? "" : text.toString();
+                            String all = (t + " " + tx).toLowerCase(Locale.ROOT);
+                            if (!(all.contains("下线") || all.contains("失效")
+                                    || all.contains("登录") || all.contains("账号")
+                                    || all.contains("异常") || all.contains("安全"))) return;
+                            String tag = null;
+                            int id = -1;
+                            for (int i = 0; i < p.args.length; i++) {
+                                if (i == idx || p.args[i] == null) continue;
+                                if (p.args[i] instanceof String) tag = (String) p.args[i];
+                                else if (p.args[i] instanceof Integer) id = (Integer) p.args[i];
+                            }
+                            XposedEntry.log("[DIAG] notification posted tag=" + tag + " id=" + id
+                                    + " title=\"" + truncate(t, 60) + "\""
+                                    + " text=\"" + truncate(tx, 100) + "\""
+                                    + " caller=" + stackHint(16));
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                hooked++;
+            } catch (Throwable t) {
+                XposedEntry.log("[DIAG] notification hook failed: " + m.getName() + " " + t);
+            }
+        }
+        XposedEntry.log("[DIAG] notification trace hooks: " + hooked);
     }
 
     private static int firstIntentIndex(Class<?>[] pts) {
