@@ -55,6 +55,7 @@ public final class QQSettingEntry {
     private static final String ITEM_TITLE = "状态检测";
     private static final int ITEM_ORDER = 10;
     private static final String OVERLAY_TAG = "qeb_status_entry";
+    private static final String LOGIN_OVERLAY_TAG = "qeb_login_status_entry";
 
     private static final AtomicBoolean providerInstalled = new AtomicBoolean(false);
     private static final AtomicBoolean overlayInstalled = new AtomicBoolean(false);
@@ -683,20 +684,98 @@ public final class QQSettingEntry {
         if (!(obj instanceof Activity)) return;
         Activity activity = (Activity) obj;
         if (!"com.tencent.mobileqq".equals(activity.getPackageName())) return;
-        if (!looksLikeSettings(activity)) return;
         final Activity act = activity;
         final View decorView = activity.getWindow() != null
                 ? activity.getWindow().getDecorView() : null;
-        if (decorView instanceof ViewGroup) {
-            decorView.post(new Runnable() {
+        final ViewGroup decorGroup = decorView instanceof ViewGroup
+                ? (ViewGroup) decorView : null;
+
+        if (looksLikeLogin(activity)) {
+            if (decorGroup != null) {
+                decorGroup.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        attachOverlay(act, decorGroup, true);
+                    }
+                });
+            } else {
+                attachOverlay(act, null, true);
+            }
+            return;
+        }
+
+        // A login overlay may live inside an Activity that is reused after login.
+        if (decorGroup != null) {
+            decorGroup.post(new Runnable() {
                 @Override
                 public void run() {
-                    attachOverlay(act, (ViewGroup) decorView);
+                    removeLoginOverlay(act);
+                }
+            });
+        }
+        if (!looksLikeSettings(activity)) return;
+        if (decorGroup != null) {
+            decorGroup.post(new Runnable() {
+                @Override
+                public void run() {
+                    attachOverlay(act, decorGroup, false);
                 }
             });
         } else {
-            attachOverlay(act, null);
+            attachOverlay(act, null, false);
         }
+    }
+
+    private static boolean looksLikeLogin(Activity activity) {
+        String lower = activity.getClass().getName().toLowerCase();
+        if (lower.contains("login")) return true;
+        return hasLoginHint(activity);
+    }
+
+    private static boolean hasLoginHint(Activity activity) {
+        try {
+            View decor = activity.getWindow() != null
+                    ? activity.getWindow().getDecorView() : null;
+            if (!(decor instanceof ViewGroup)) return false;
+            return scanForLoginHint((ViewGroup) decor, 0, new int[]{260});
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean scanForLoginHint(ViewGroup group, int depth, int[] budget) {
+        if (budget[0] <= 0 || depth > 10) return false;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            if (budget[0] <= 0) return false;
+            budget[0]--;
+            View child = group.getChildAt(i);
+            if (child instanceof TextView && child.getVisibility() == View.VISIBLE) {
+                CharSequence cs = ((TextView) child).getText();
+                if (cs != null) {
+                    String text = cs.toString().trim();
+                    if ("切换账号".equals(text) || "账密登录".equals(text)
+                            || "其他登录方式".equals(text) || "登录".equals(text)) {
+                        return true;
+                    }
+                }
+            }
+            if (child instanceof ViewGroup
+                    && scanForLoginHint((ViewGroup) child, depth + 1, budget)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void removeLoginOverlay(Activity activity) {
+        try {
+            View root = activity.findViewById(android.R.id.content);
+            if (!(root instanceof ViewGroup)) return;
+            View old = ((ViewGroup) root).findViewWithTag(LOGIN_OVERLAY_TAG);
+            if (old != null && old.getParent() instanceof ViewGroup) {
+                ((ViewGroup) old.getParent()).removeView(old);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static boolean looksLikeSettings(Activity activity) {
@@ -739,21 +818,25 @@ public final class QQSettingEntry {
         return false;
     }
 
-    private static void attachOverlay(final Activity activity, ViewGroup decorView) {
-        // Provider injection succeeded -> do not show a second entry.
-        if (injectedOk) return;
+    private static void attachOverlay(final Activity activity, ViewGroup decorView,
+                                      final boolean loginEntry) {
+        // Provider injection succeeded -> do not show a second settings entry.
+        // The login screen always gets its own entry so logs can be exported
+        // while kicked back to login.
+        if (!loginEntry && injectedOk) return;
         try {
             View root = activity.findViewById(android.R.id.content);
             if (!(root instanceof ViewGroup)) return;
             ViewGroup content = (ViewGroup) root;
-            if (content.findViewWithTag(OVERLAY_TAG) != null) return;
+            final String tag = loginEntry ? LOGIN_OVERLAY_TAG : OVERLAY_TAG;
+            if (content.findViewWithTag(tag) != null) return;
 
             float density = activity.getResources().getDisplayMetrics().density;
             int padH = Math.round(14 * density);
             int padV = Math.round(9 * density);
             TextView chip = new TextView(activity);
-            chip.setTag(OVERLAY_TAG);
-            chip.setText("⚙ 状态检测");
+            chip.setTag(tag);
+            chip.setText(loginEntry ? "⚙ QQ增强" : "⚙ 状态检测");
             chip.setContentDescription("QQEnhancedBypass 状态检测");
             chip.setTextColor(Color.WHITE);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -771,20 +854,29 @@ public final class QQSettingEntry {
             });
 
             if (content instanceof FrameLayout) {
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.END | Gravity.BOTTOM);
-                lp.rightMargin = Math.round(16 * density);
-                lp.bottomMargin = Math.round(96 * density);
+                FrameLayout.LayoutParams lp;
+                if (loginEntry) {
+                    lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.END | Gravity.CENTER_VERTICAL);
+                    lp.rightMargin = Math.round(8 * density);
+                } else {
+                    lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.END | Gravity.BOTTOM);
+                    lp.rightMargin = Math.round(16 * density);
+                    lp.bottomMargin = Math.round(96 * density);
+                }
                 content.addView(chip, lp);
             } else {
                 content.addView(chip, new ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
             }
-            XposedEntry.log("QQSettingEntry: overlay entry added to "
-                    + activity.getClass().getName());
+            XposedEntry.log("QQSettingEntry: " + (loginEntry ? "login " : "")
+                    + "overlay entry added to " + activity.getClass().getName());
         } catch (Throwable t) {
             XposedEntry.logError("QQSettingEntry overlay add failed", t);
         }

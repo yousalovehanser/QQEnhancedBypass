@@ -11,7 +11,9 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
@@ -32,6 +34,7 @@ public final class ModuleStatus {
     private static final int MAX_LOGS = 400;
     private static final int MAX_PENDING = 400;
     private static final int MAX_PREV_LINES = 300;
+    private static final int MAX_CURRENT_EXPORT_LINES = 800;
     private static final long NOISE_INTERVAL_MS = 5 * 60 * 1000L;
     private static final ArrayDeque<String> LOGS = new ArrayDeque<>();
     private static final ArrayDeque<String> PENDING = new ArrayDeque<>();
@@ -56,9 +59,8 @@ public final class ModuleStatus {
     private static boolean sessionRotated;
     private static String lastKickRecord;
 
-    private static String noiseBucket;
-    private static long noiseBucketStart;
-    private static int noiseSuppressed;
+    private static final Map<String, Long> NOISE_LAST = new HashMap<>();
+    private static final Map<String, Integer> NOISE_SUPPRESSED = new HashMap<>();
 
     private ModuleStatus() {}
 
@@ -165,20 +167,19 @@ public final class ModuleStatus {
             return;
         }
         long now = System.currentTimeMillis();
-        if (!bucket.equals(noiseBucket)) {
-            flushNoiseSummaryLocked();
-            noiseBucket = bucket;
-            noiseBucketStart = now;
-            noiseSuppressed = 0;
-            rawEmitLocked(msg);
+        Long last = NOISE_LAST.get(bucket);
+        int suppressed = NOISE_SUPPRESSED.containsKey(bucket)
+                ? NOISE_SUPPRESSED.get(bucket) : 0;
+        if (last != null && now - last < NOISE_INTERVAL_MS) {
+            NOISE_SUPPRESSED.put(bucket, suppressed + 1);
             return;
         }
-        if (now - noiseBucketStart < NOISE_INTERVAL_MS) {
-            noiseSuppressed++;
-            return;
+        if (suppressed > 0) {
+            rawEmitLocked("[日志节流] 已抑制 " + suppressed
+                    + " 条重复探测日志（" + bucket + "）");
         }
-        flushNoiseSummaryLocked();
-        noiseBucketStart = now;
+        NOISE_LAST.put(bucket, now);
+        NOISE_SUPPRESSED.put(bucket, 0);
         rawEmitLocked(msg);
     }
 
@@ -190,21 +191,29 @@ public final class ModuleStatus {
         return null;
     }
 
-    private static void flushNoiseSummaryLocked() {
-        if (noiseSuppressed > 0 && noiseBucket != null) {
-            int count = noiseSuppressed;
-            String bucket = noiseBucket;
-            noiseSuppressed = 0;
-            rawEmitLocked("[日志节流] 已抑制 " + count + " 条重复探测日志（" + bucket + "）");
-            noiseBucketStart = System.currentTimeMillis();
+    private static void flushAllNoiseSummariesLocked() {
+        for (Map.Entry<String, Integer> entry : NOISE_SUPPRESSED.entrySet()) {
+            int count = entry.getValue();
+            if (count <= 0) continue;
+            String bucket = entry.getKey();
+            entry.setValue(0);
+            NOISE_LAST.put(bucket, System.currentTimeMillis());
+            rawEmitLocked("[日志节流] 已抑制 " + count
+                    + " 条重复探测日志（" + bucket + "）");
         }
     }
 
     private static boolean isKickRelated(String message) {
         if (message == null) return false;
         String l = message.toLowerCase(Locale.ROOT);
-        return l.contains("kick") || l.contains("w21") || l.contains("logout")
-                || l.contains("ntlogin") || l.contains("下线");
+        // Only real kick observations/suppressions count; hook registration lines
+        // such as "[QQ950] hooked UidServiceImpl.kickToLoginPage()" must not.
+        return l.contains("observed ntkickprocessor")
+                || l.contains("observed ntlogin ticket kick")
+                || l.contains("observed uidserviceimpl.kicktologinpage")
+                || l.contains("blocked kick worker")
+                || l.contains("kick suppressed")
+                || l.contains("w21");
     }
 
     private static void rawEmitLocked(String message) {
@@ -283,7 +292,7 @@ public final class ModuleStatus {
                 sb.append(line);
             }
             String text = sb.toString().trim();
-            if (!text.isEmpty()) lastKickRecord = text;
+            if (!text.isEmpty() && isKickRelated(text)) lastKickRecord = text;
         } catch (Throwable ignored) {
         } finally {
             if (reader != null) {
@@ -419,7 +428,7 @@ public final class ModuleStatus {
 
     public static synchronized String buildStatusText(Context context) {
         attachContext(context);
-        flushNoiseSummaryLocked();
+        flushAllNoiseSummariesLocked();
 
         StringBuilder sb = new StringBuilder();
         sb.append("QQEnhancedBypass 模块状态\n");
@@ -489,8 +498,14 @@ public final class ModuleStatus {
         }
         sb.append('\n');
         sb.append("上次本地踢线记录：").append(lastKickSummaryLocked()).append('\n');
-        sb.append("\n---- 本次会话日志（缓冲 ").append(getLogCount()).append(" 行）----\n");
-        sb.append(getLogsText());
+        sb.append("\n---- 本次会话日志（落盘保留，最多 ")
+                .append(MAX_CURRENT_EXPORT_LINES).append(" 行）----\n");
+        if (storageReady && sessionFile != null && sessionFile.isFile()) {
+            String currentText = readTailLocked(sessionFile, MAX_CURRENT_EXPORT_LINES);
+            sb.append(currentText.isEmpty() ? "（暂无落盘日志）\n" : currentText);
+        } else {
+            sb.append(getLogsText());
+        }
         sb.append("\n---- 历史会话日志（落盘保留）----\n");
         sb.append(previousSessionsTextLocked(MAX_PREV_LINES));
         return sb.toString();

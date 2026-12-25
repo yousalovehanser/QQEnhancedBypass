@@ -135,36 +135,24 @@ public final class StatusUi {
         section(root, "最近日志");
         root.addView(logView());
 
-        LinearLayout buttonRow = new LinearLayout(context);
-        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
-        buttonRow.setPadding(0, dp(12), 0, dp(6));
-        buttonRow.addView(smallButton("复制状态", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                copyStatus();
-            }
-        }));
-        buttonRow.addView(smallButton("导出日志", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                exportLogFile();
-            }
-        }));
-        buttonRow.addView(smallButton("刷新", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Context base = unwrapActivity(context);
-                dialog.dismiss();
-                show(base != null ? base : context);
-            }
-        }));
-        buttonRow.addView(smallButton("重启 QQ", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmRestartQQ();
-            }
-        }));
-        root.addView(buttonRow);
+        addActionPair(root,
+                "复制状态", new View.OnClickListener() {
+                    @Override public void onClick(View v) { copyStatus(); }
+                },
+                "导出日志", new View.OnClickListener() {
+                    @Override public void onClick(View v) { exportLogFile(); }
+                });
+        addActionPair(root,
+                "刷新", new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        Context base = unwrapActivity(context);
+                        dialog.dismiss();
+                        show(base != null ? base : context);
+                    }
+                },
+                "重启 QQ", new View.OnClickListener() {
+                    @Override public void onClick(View v) { confirmRestartQQ(); }
+                });
 
         root.addView(primaryButton("关闭", new View.OnClickListener() {
             @Override
@@ -242,6 +230,34 @@ public final class StatusUi {
         bg.setCornerRadius(dp(8));
         log.setBackground(bg);
         return log;
+    }
+
+    private void addActionPair(LinearLayout root, String leftText,
+                               View.OnClickListener leftListener,
+                               String rightText,
+                               View.OnClickListener rightListener) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(2));
+        row.addView(menuButton(leftText, leftListener));
+        row.addView(menuButton(rightText, rightListener));
+        root.addView(row);
+    }
+
+    private Button menuButton(String text, View.OnClickListener listener) {
+        Button b = new Button(context);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        b.setSingleLine(true);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setMinHeight(dp(48));
+        b.setPadding(dp(4), 0, dp(4), 0);
+        b.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        lp.setMargins(dp(4), dp(2), dp(4), dp(2));
+        b.setLayoutParams(lp);
+        return b;
     }
 
     private Button smallButton(String text, View.OnClickListener listener) {
