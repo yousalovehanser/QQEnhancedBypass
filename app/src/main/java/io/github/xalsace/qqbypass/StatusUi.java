@@ -15,6 +15,7 @@ import android.content.ContextWrapper;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
@@ -22,6 +23,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -458,6 +460,12 @@ public final class StatusUi {
                     + "\nDEVICE: " + activeVals.device
                 : "未开启，正在使用真实机型");
 
+        EditText modelInput = modelField(root, "MODEL（可自定义）", savedVals.model, HookConfig.getRealModel());
+        EditText brandInput = modelField(root, "BRAND（可自定义）", savedVals.brand, HookConfig.getRealBrand());
+        EditText manufacturerInput = modelField(root, "MANUFACTURER（可自定义）", savedVals.manufacturer,
+                HookConfig.getRealManufacturer());
+        EditText deviceInput = modelField(root, "DEVICE（可自定义）", savedVals.device, HookConfig.getRealDevice());
+
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(4), 0, dp(2));
@@ -472,6 +480,11 @@ public final class StatusUi {
         LinearLayout restoreRow = new LinearLayout(context);
         restoreRow.setOrientation(LinearLayout.HORIZONTAL);
         restoreRow.setPadding(0, dp(2), 0, dp(2));
+        restoreRow.addView(smallButton("保存自定义并启用", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                saveCustomModel(modelInput, brandInput, manufacturerInput, deviceInput);
+            }
+        }));
         restoreRow.addView(smallButton("恢复真实机型", new View.OnClickListener() {
             @Override public void onClick(View v) { restoreRealModel(); }
         }));
@@ -480,12 +493,79 @@ public final class StatusUi {
         TextView hint = new TextView(context);
         hint.setText("默认关闭。开启后会统一覆盖 android.os.Build、SystemProperties、Pandora DeviceInfoMonitor、"
                 + "http.agent 以及 Native __system_property_get，避免只改一层出现跨层不一致。"
-                + "默认使用启动时采集的真实机型；不要和 QFun 的机型伪装同时开启，也不建议随机假机型。"
-                + "需强停并重启 QQ 生效；若发生未捕获闪退，下次启动会自动关闭开关。");
+                + "四个值可手动填写后点「保存自定义并启用」，建议一起修改，避免跨层不一致；"
+                + "留空保存会校验失败，恢复真实机型会填回启动时采集的值。"
+                + "不要和 QFun 的机型伪装同时开启；需强停并重启 QQ 生效，"
+                + "若发生未捕获闪退，下次启动会自动关闭开关。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
         root.addView(hint);
+    }
+
+    private EditText modelField(LinearLayout root, String label, String value, String hint) {
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(4), 0, dp(2));
+
+        TextView labelView = new TextView(context);
+        labelView.setText(label);
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        labelView.setTextColor(Color.parseColor("#757575"));
+        box.addView(labelView);
+
+        EditText input = new EditText(context);
+        input.setText(value == null ? "" : value);
+        input.setHint(hint == null ? "" : hint);
+        input.setSingleLine(true);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        input.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        root.addView(box);
+        return input;
+    }
+
+    private void saveCustomModel(EditText modelInput, EditText brandInput,
+                                 EditText manufacturerInput, EditText deviceInput) {
+        String model = modelInput.getText().toString().trim();
+        String brand = brandInput.getText().toString().trim();
+        String manufacturer = manufacturerInput.getText().toString().trim();
+        String device = deviceInput.getText().toString().trim();
+        if (!HookConfig.isValidModelValue(model)) {
+            showInvalidModelField("MODEL");
+            return;
+        }
+        if (!HookConfig.isValidModelValue(brand)) {
+            showInvalidModelField("BRAND");
+            return;
+        }
+        if (!HookConfig.isValidModelValue(manufacturer)) {
+            showInvalidModelField("MANUFACTURER");
+            return;
+        }
+        if (!HookConfig.isValidModelValue(device)) {
+            showInvalidModelField("DEVICE");
+            return;
+        }
+        if (!HookConfig.saveModelValues(context, model, brand, manufacturer, device)) {
+            Toast.makeText(context, "保存自定义机型失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!HookConfig.saveModelSpoof(context, true)) {
+            Toast.makeText(context, "机型值已保存，但开启机型校准失败", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(context, "已保存自定义机型并开启机型校准，请强停并重启 QQ 生效",
+                Toast.LENGTH_LONG).show();
+        reopen();
+    }
+
+    private void showInvalidModelField(String field) {
+        Toast.makeText(context, field + " 无效：不能为空，长度 1-64，不能包含 = 或控制字符",
+                Toast.LENGTH_LONG).show();
     }
 
     private void selectModelSpoof(boolean enabled) {

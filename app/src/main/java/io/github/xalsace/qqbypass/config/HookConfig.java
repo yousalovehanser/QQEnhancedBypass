@@ -654,6 +654,11 @@ public class HookConfig {
         return true;
     }
 
+    /** Public validator used by the status UI before saving custom model fields. */
+    public static boolean isValidModelValue(String v) {
+        return isValidDeviceValue(v);
+    }
+
     private static boolean isValidDeviceValue(String v) {
         if (v == null) return false;
         String t = v.trim();
