@@ -2,6 +2,12 @@ package io.github.xalsace.qqbypass;
 
 import android.content.Context;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Date;
@@ -12,14 +18,27 @@ import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
 
 /**
- * In-memory module state used by the QQ settings status entry.
- * Keeps the last log lines so loading/hook failures can be inspected without adb.
+ * In-memory module state used by the QQ settings status entry, plus a
+ * best-effort on-disk session log that survives QQ being killed/kicked back to
+ * the login screen.
+ *
+ * Files live in the host app's private files dir:
+ *   files/qeb_logs/session.log   current main-process session
+ *   files/qeb_logs/prev1.log     previous main-process session
+ *   files/qeb_logs/prev2.log     session before that
+ *   files/qeb_logs/last_kick.txt last observed local kick record
  */
 public final class ModuleStatus {
     private static final int MAX_LOGS = 400;
+    private static final int MAX_PENDING = 400;
+    private static final int MAX_PREV_LINES = 300;
+    private static final long NOISE_INTERVAL_MS = 5 * 60 * 1000L;
     private static final ArrayDeque<String> LOGS = new ArrayDeque<>();
+    private static final ArrayDeque<String> PENDING = new ArrayDeque<>();
     private static final SimpleDateFormat TIME_FORMAT =
             new SimpleDateFormat("HH:mm:ss", Locale.US);
+    private static final SimpleDateFormat FULL_TIME_FORMAT =
+            new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
 
     private static volatile boolean loaded;
     private static volatile boolean mainProcess;
@@ -27,20 +46,322 @@ public final class ModuleStatus {
     private static volatile String entryStatus = "未注入";
     private static volatile String entryDetail = "";
 
+    private static Context appContext;
+    private static File logDir;
+    private static File sessionFile;
+    private static File prev1File;
+    private static File prev2File;
+    private static File lastKickFile;
+    private static boolean storageReady;
+    private static boolean sessionRotated;
+    private static String lastKickRecord;
+
+    private static String noiseBucket;
+    private static long noiseBucketStart;
+    private static int noiseSuppressed;
+
     private ModuleStatus() {}
 
-    public static void markLoaded(String process, boolean isMain) {
+    public static synchronized void markLoaded(String process, boolean isMain) {
         processName = process == null ? "" : process;
         mainProcess = isMain;
         loaded = true;
     }
 
+    /** Attach the host Context so logs can be persisted to the app's private files dir. */
+    public static synchronized void attachContext(Context context) {
+        if (context == null) return;
+        try {
+            Context app = context.getApplicationContext();
+            appContext = app != null ? app : context;
+        } catch (Throwable ignored) {
+            appContext = context;
+        }
+        tryInitStorageLocked();
+    }
+
+    private static Context resolveCurrentApplication() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            java.lang.reflect.Method m = at.getMethod("currentApplication");
+            Object app = m.invoke(null);
+            if (app instanceof Context) return (Context) app;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void tryInitStorageLocked() {
+        if (storageReady || !mainProcess) return;
+        if (appContext == null) appContext = resolveCurrentApplication();
+        if (appContext == null) return;
+        try {
+            Context app = appContext.getApplicationContext();
+            if (app != null) appContext = app;
+            File base = appContext.getFilesDir();
+            if (base == null) return;
+            File dir = new File(base, "qeb_logs");
+            if (!dir.exists() && !dir.mkdirs()) return;
+            logDir = dir;
+            sessionFile = new File(dir, "session.log");
+            prev1File = new File(dir, "prev1.log");
+            prev2File = new File(dir, "prev2.log");
+            lastKickFile = new File(dir, "last_kick.txt");
+            storageReady = true;
+
+            if (!sessionRotated) {
+                sessionRotated = true;
+                rotateSessionFilesLocked();
+                appendLineLocked(sessionFile,
+                        "===== QEB session " + FULL_TIME_FORMAT.format(new Date())
+                                + " | v" + BuildConfig.VERSION_NAME + " | "
+                                + processName + " =====", false);
+            }
+            if (lastKickRecord == null || lastKickRecord.trim().isEmpty()) {
+                loadLastKickLocked();
+            } else {
+                writeLastKickLocked(lastKickRecord);
+            }
+            flushPendingLocked();
+        } catch (Throwable ignored) {
+            storageReady = false;
+        }
+    }
+
+    private static void rotateSessionFilesLocked() {
+        try {
+            if (prev1File.exists()) {
+                if (prev2File.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    prev2File.delete();
+                }
+                //noinspection ResultOfMethodCallIgnored
+                prev1File.renameTo(prev2File);
+            }
+            if (sessionFile.exists()) {
+                if (sessionFile.length() > 0L) {
+                    //noinspection ResultOfMethodCallIgnored
+                    sessionFile.renameTo(prev1File);
+                } else {
+                    //noinspection ResultOfMethodCallIgnored
+                    sessionFile.delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void flushPendingLocked() {
+        if (sessionFile == null) return;
+        while (!PENDING.isEmpty()) {
+            String line = PENDING.removeFirst();
+            appendLineLocked(sessionFile, line, isKickRelated(line));
+        }
+    }
+
     public static synchronized void addLog(String message) {
-        String line = TIME_FORMAT.format(new Date()) + " " + (message == null ? "" : message);
+        String msg = message == null ? "" : message;
+        String bucket = noiseBucketFor(msg);
+        if (bucket == null) {
+            rawEmitLocked(msg);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!bucket.equals(noiseBucket)) {
+            flushNoiseSummaryLocked();
+            noiseBucket = bucket;
+            noiseBucketStart = now;
+            noiseSuppressed = 0;
+            rawEmitLocked(msg);
+            return;
+        }
+        if (now - noiseBucketStart < NOISE_INTERVAL_MS) {
+            noiseSuppressed++;
+            return;
+        }
+        flushNoiseSummaryLocked();
+        noiseBucketStart = now;
+        rawEmitLocked(msg);
+    }
+
+    private static String noiseBucketFor(String msg) {
+        if (msg.startsWith("File.exists blocked: ")) return "File.exists blocked";
+        if (msg.startsWith("Neutralized Runtime.exec root probe: ")) return "Runtime.exec root probe";
+        if (msg.startsWith("[Java] Blocked file check: ")) return "Java Blocked file check";
+        if (msg.startsWith("Blocked Runtime.exec: ")) return "Blocked Runtime.exec";
+        return null;
+    }
+
+    private static void flushNoiseSummaryLocked() {
+        if (noiseSuppressed > 0 && noiseBucket != null) {
+            int count = noiseSuppressed;
+            String bucket = noiseBucket;
+            noiseSuppressed = 0;
+            rawEmitLocked("[日志节流] 已抑制 " + count + " 条重复探测日志（" + bucket + "）");
+            noiseBucketStart = System.currentTimeMillis();
+        }
+    }
+
+    private static boolean isKickRelated(String message) {
+        if (message == null) return false;
+        String l = message.toLowerCase(Locale.ROOT);
+        return l.contains("kick") || l.contains("w21") || l.contains("logout")
+                || l.contains("ntlogin") || l.contains("下线");
+    }
+
+    private static void rawEmitLocked(String message) {
+        Date now = new Date();
+        String line = TIME_FORMAT.format(now) + " " + (message == null ? "" : message);
         LOGS.addLast(line);
         while (LOGS.size() > MAX_LOGS) {
             LOGS.removeFirst();
         }
+
+        boolean important = isKickRelated(message);
+        if (mainProcess && important) {
+            lastKickRecord = FULL_TIME_FORMAT.format(now) + " " + (message == null ? "" : message);
+            if (storageReady) writeLastKickLocked(lastKickRecord);
+        }
+
+        if (!mainProcess) return;
+        if (!storageReady) tryInitStorageLocked();
+        if (storageReady && sessionFile != null) {
+            appendLineLocked(sessionFile, line, important);
+        } else {
+            PENDING.addLast(line);
+            while (PENDING.size() > MAX_PENDING) {
+                PENDING.removeFirst();
+            }
+        }
+    }
+
+    private static void appendLineLocked(File file, String line, boolean sync) {
+        if (file == null) return;
+        FileOutputStream out = null;
+        try {
+            File parent = file.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            out = new FileOutputStream(file, true);
+            out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            if (sync) out.getFD().sync();
+        } catch (Throwable ignored) {
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void writeLastKickLocked(String record) {
+        if (lastKickFile == null || record == null) return;
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(lastKickFile, false);
+            out.write(record.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            out.getFD().sync();
+        } catch (Throwable ignored) {
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void loadLastKickLocked() {
+        if (lastKickFile == null || !lastKickFile.isFile()) return;
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(lastKickFile), StandardCharsets.UTF_8));
+            String line;
+            StringBuilder sb = new StringBuilder();
+            while ((line = reader.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+            String text = sb.toString().trim();
+            if (!text.isEmpty()) lastKickRecord = text;
+        } catch (Throwable ignored) {
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    public static synchronized void flushPersistentLog(Context context) {
+        attachContext(context);
+        if (!storageReady || sessionFile == null) return;
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(sessionFile, true);
+            out.flush();
+            out.getFD().sync();
+        } catch (Throwable ignored) {
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static String readTailLocked(File file, int maxLines) {
+        if (file == null || !file.isFile() || maxLines <= 0) return "";
+        ArrayDeque<String> tail = new ArrayDeque<>();
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(file), StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                tail.addLast(line);
+                while (tail.size() > maxLines) tail.removeFirst();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : tail) sb.append(line).append('\n');
+        return sb.toString();
+    }
+
+    private static String lastKickSummaryLocked() {
+        if (lastKickRecord == null || lastKickRecord.trim().isEmpty()) {
+            return "未捕获到本地踢线事件（可能为服务端静默下线）";
+        }
+        String s = lastKickRecord.trim();
+        return s.length() > 260 ? s.substring(0, 260) + "..." : s;
+    }
+
+    private static String previousSessionsTextLocked(int maxLines) {
+        String p1 = readTailLocked(prev1File, maxLines);
+        String p2 = readTailLocked(prev2File, Math.max(60, maxLines / 2));
+        StringBuilder sb = new StringBuilder();
+        if (!p1.isEmpty()) {
+            sb.append("【上一会话】\n").append(p1);
+        }
+        if (!p2.isEmpty()) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append("【上上会话】\n").append(p2);
+        }
+        if (sb.length() == 0) return "（暂无落盘的历史会话日志）\n";
+        return sb.toString();
+    }
+
+    public static synchronized String getLastKickSummary(Context context) {
+        attachContext(context);
+        return lastKickSummaryLocked();
+    }
+
+    public static synchronized String getPreviousSessionsText(Context context) {
+        attachContext(context);
+        return previousSessionsTextLocked(MAX_PREV_LINES);
     }
 
     public static void setEntryStatus(String status, String detail) {
@@ -96,7 +417,10 @@ public final class ModuleStatus {
         return entryDetail;
     }
 
-    public static String buildStatusText(Context context) {
+    public static synchronized String buildStatusText(Context context) {
+        attachContext(context);
+        flushNoiseSummaryLocked();
+
         StringBuilder sb = new StringBuilder();
         sb.append("QQEnhancedBypass 模块状态\n");
         sb.append("模块版本：").append(BuildConfig.VERSION_NAME).append("-lspatch-adapt\n");
@@ -164,8 +488,11 @@ public final class ModuleStatus {
             sb.append("（").append(entryDetail).append("）");
         }
         sb.append('\n');
-        sb.append("\n---- 完整日志（缓冲 ").append(getLogCount()).append(" 行）----\n");
+        sb.append("上次本地踢线记录：").append(lastKickSummaryLocked()).append('\n');
+        sb.append("\n---- 本次会话日志（缓冲 ").append(getLogCount()).append(" 行）----\n");
         sb.append(getLogsText());
+        sb.append("\n---- 历史会话日志（落盘保留）----\n");
+        sb.append(previousSessionsTextLocked(MAX_PREV_LINES));
         return sb.toString();
     }
 }

@@ -1,6 +1,7 @@
 package io.github.xalsace.qqbypass;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -12,6 +13,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -59,6 +61,7 @@ public final class StatusUi {
     public static void show(Context context) {
         Context base = unwrapActivity(context);
         if (base == null) base = context;
+        ModuleStatus.attachContext(base);
         Context themed = new ContextThemeWrapper(base, android.R.style.Theme_DeviceDefault_Light);
         Dialog dialog = new Dialog(themed, android.R.style.Theme_DeviceDefault_Light);
         dialog.setTitle("QQEnhancedBypass 状态检测");
@@ -118,6 +121,7 @@ public final class StatusUi {
         String detail = ModuleStatus.getEntryDetail();
         statusRow(root, "设置入口", entry
                 + (detail == null || detail.isEmpty() ? "" : "（" + detail + "）"));
+        statusRow(root, "上次本地踢线记录", ModuleStatus.getLastKickSummary(context));
 
         section(root, "策略模式");
         modeSection(root);
@@ -152,6 +156,12 @@ public final class StatusUi {
                 Context base = unwrapActivity(context);
                 dialog.dismiss();
                 show(base != null ? base : context);
+            }
+        }));
+        buttonRow.addView(smallButton("重启 QQ", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmRestartQQ();
             }
         }));
         root.addView(buttonRow);
@@ -438,7 +448,8 @@ public final class StatusUi {
         hint.setText("「一键生成新设备」会保持真实机型，同时整组随机并原子保存 GUID / android_id / MAC / "
                 + "Qimei / OAID / 序列号 / IMEI，强制关闭机型校准并开启指纹修改，让服务端把本次登录视为同型号的新设备。"
                 + "「随机生成一套指纹」也覆盖同样 7 项标识但保留当前机型设置；首次开启自动随机一套，不会使用固定默认值。"
-                + "需强停并重启 QQ 生效；关闭后恢复真实设备指纹。若发生未捕获闪退，下次启动会自动关闭开关。");
+                + "保存后会询问是否立即强制重启 QQ；也可点页面底部「重启 QQ」。日志会落盘保留上一会话，"
+                + "被踢回登录页后重新登录再导出也能看到上一会话与上次踢线记录。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
@@ -612,9 +623,36 @@ public final class StatusUi {
             Toast.makeText(context, "生成新设备身份失败", Toast.LENGTH_LONG).show();
             return;
         }
-        Toast.makeText(context, "已生成新设备身份（保持真实机型），已开启指纹修改并关闭机型校准；"
-                + "请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
         reopen();
+        new AlertDialog.Builder(context)
+                .setTitle("新设备身份已保存")
+                .setMessage("已保持真实机型并开启指纹修改、关闭机型校准。\n是否立即强制重启 QQ 使其生效？")
+                .setPositiveButton("立即重启", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (!QqRestart.restartQQ(context)) {
+                            Toast.makeText(context, "重启失败，请手动强停 QQ 后重新打开",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("稍后", null)
+                .show();
+    }
+
+    private void confirmRestartQQ() {
+        new AlertDialog.Builder(context)
+                .setTitle("强制重启 QQ")
+                .setMessage("将立即结束当前 QQ 进程并重新启动，未保存的聊天操作请先完成。确定现在重启？")
+                .setPositiveButton("立即重启", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (!QqRestart.restartQQ(context)) {
+                            Toast.makeText(context, "重启失败，请手动强停 QQ 后重新打开",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void selectFingerprintSpoof(boolean enabled) {

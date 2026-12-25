@@ -255,6 +255,7 @@ public final class QQSettingEntry {
         Object arg0 = param.args != null && param.args.length > 0 ? param.args[0] : null;
         if (!(arg0 instanceof Context)) return;
         Context context = (Context) arg0;
+        ModuleStatus.attachContext(context);
 
         Object result = param.getResult();
         if (!(result instanceof List)) return;
@@ -792,6 +793,7 @@ public final class QQSettingEntry {
     // ------------------------------------------------------------------ status dialog
 
     private static void showStatusDialog(final Context context) {
+        ModuleStatus.attachContext(context);
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
