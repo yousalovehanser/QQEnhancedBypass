@@ -89,6 +89,11 @@ public class XposedEntry implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 log("QQSettingEntry activity fallback error: " + t.getMessage());
             }
+            try {
+                LoginTraceHook.hook(lpparam);
+            } catch (Throwable t) {
+                log("LoginTraceHook error: " + t.getMessage());
+            }
         }
 
         // === DexKit Dynamic Detection (Background Thread) ===

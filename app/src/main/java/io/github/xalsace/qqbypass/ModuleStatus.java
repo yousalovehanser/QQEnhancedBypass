@@ -213,7 +213,10 @@ public final class ModuleStatus {
                 || l.contains("observed uidserviceimpl.kicktologinpage")
                 || l.contains("blocked kick worker")
                 || l.contains("kick suppressed")
-                || l.contains("w21");
+                || l.contains("w21")
+                || l.contains("[diag] jump to login")
+                || l.contains("[diag] loginactivity")
+                || l.contains("[diag] activity resume: com.tencent.mobileqq.activity.loginactivity");
     }
 
     private static void rawEmitLocked(String message) {
