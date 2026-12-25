@@ -61,7 +61,7 @@ public class LoginTraceHook {
         } catch (Throwable t) {
             XposedEntry.log("[DIAG] MsfCore logout hook failed: " + t);
         }
-        XposedEntry.log("[DIAG] login trace diagnostics armed (v3)");
+        XposedEntry.log("[DIAG] login trace diagnostics armed (v4)");
     }
 
     // ==================== LoginActivity lifecycle + activity flow ====================
@@ -180,7 +180,7 @@ public class LoginTraceHook {
                                     XposedEntry.log("[DIAG] Jump to LoginActivity via "
                                             + clsName + "." + m.getName()
                                             + " intent=" + summarizeIntent(it)
-                                            + " caller=" + stackHint(8));
+                                            + " caller=" + stackHint(16));
                                 } catch (Throwable ignored) {}
                             }
                         });
@@ -243,7 +243,7 @@ public class LoginTraceHook {
                             XposedEntry.log("[DIAG] execStartActivity via Instrumentation."
                                     + m.getName()
                                     + " intent=" + summarizeIntent(it)
-                                    + " caller=" + stackHint(8));
+                                    + " caller=" + stackHint(16));
                         } catch (Throwable ignored) {}
                     }
                 });
@@ -404,13 +404,21 @@ public class LoginTraceHook {
             int added = 0;
             for (StackTraceElement e : stack) {
                 String cn = e.getClassName();
+                String mn = e.getMethodName();
                 if (cn.startsWith("de.robv.android.xposed")
                         || cn.startsWith("java.")
                         || cn.startsWith("javax.")
                         || cn.startsWith("dalvik.")
                         || cn.startsWith("android.")
                         || cn.startsWith("com.android.")
-                        || cn.startsWith("io.github.xalsace.qqbypass")) continue;
+                        || cn.startsWith("io.github.xalsace.qqbypass")
+                        || cn.startsWith("org.matrix.vector")
+                        || cn.startsWith("LSPatch_")
+                        || cn.contains("HookBridge")
+                        || cn.contains("$$ExternalSyntheticLambda")
+                        || cn.contains("$$Lambda$")
+                        || mn.contains("access$")
+                        || mn.contains("$ExternalSynthetic")) continue;
                 if (added > 0) sb.append(" <- ");
                 sb.append(cn).append(".").append(e.getMethodName());
                 if (++added >= maxFrames) break;
