@@ -215,8 +215,9 @@ public final class ModuleStatus {
                 || l.contains("kick suppressed")
                 || l.contains("w21")
                 || l.contains("[diag] jump to login")
-                || l.contains("[diag] loginactivity")
-                || l.contains("[diag] activity resume: com.tencent.mobileqq.activity.loginactivity");
+                || l.contains("[diag] loginactivity.oncreate")
+                || l.contains("[diag] loginactivity.onnewintent")
+                || l.contains("[diag] loginactivity.onresume");
     }
 
     private static void rawEmitLocked(String message) {

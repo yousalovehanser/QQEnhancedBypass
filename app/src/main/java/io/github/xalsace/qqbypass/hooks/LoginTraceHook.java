@@ -34,8 +34,6 @@ import io.github.xalsace.qqbypass.config.HookConfig;
  */
 public class LoginTraceHook {
 
-    private static final String LOGIN_ACTIVITY = "com.tencent.mobileqq.activity.LoginActivity";
-
     private static volatile String lastResumedActivity = "";
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -44,9 +42,9 @@ public class LoginTraceHook {
             return;
         }
         try {
-            hookLoginLifecycle();
+            hookInstrumentationTrace();
         } catch (Throwable t) {
-            XposedEntry.log("[DIAG] login lifecycle hook failed: " + t);
+            XposedEntry.log("[DIAG] activity/login trace hook failed: " + t);
         }
         try {
             hookStartActivity();
@@ -54,57 +52,93 @@ public class LoginTraceHook {
             XposedEntry.log("[DIAG] startActivity hook failed: " + t);
         }
         try {
-            hookActivityResumeTrace();
-        } catch (Throwable t) {
-            XposedEntry.log("[DIAG] activity resume trace hook failed: " + t);
-        }
-        try {
             hookMsfLogoutSignals();
         } catch (Throwable t) {
             XposedEntry.log("[DIAG] MsfCore logout hook failed: " + t);
         }
-        XposedEntry.log("[DIAG] login trace diagnostics armed (v1)");
+        XposedEntry.log("[DIAG] login trace diagnostics armed (v2)");
     }
 
-    // ==================== LoginActivity lifecycle + intent ====================
+    // ==================== LoginActivity lifecycle + activity flow ====================
+    // Hooked at Instrumentation level, not on LoginActivity's declared methods:
+    // on QQ 9.3.50 LoginActivity inherits onCreate/onResume from a base Activity
+    // (getDeclaredMethods() returned 0 in the 1.0.28 device log), so per-class
+    // method hooks missed everything. Instrumentation callbacks fire for every
+    // Activity regardless of where the lifecycle method is declared.
 
-    private static void hookLoginLifecycle() {
-        ClassLoader loader = HookConfig.getClassLoader();
-        Class<?> login = XposedHelpers.findClassIfExists(LOGIN_ACTIVITY, loader);
-        if (login == null) {
-            XposedEntry.log("[DIAG] LoginActivity not found, skip lifecycle trace");
+    private static void hookInstrumentationTrace() {
+        Class<?> instrumentation = XposedHelpers.findClassIfExists("android.app.Instrumentation", null);
+        if (instrumentation == null) {
+            XposedEntry.log("[DIAG] Instrumentation not found, skip activity trace");
             return;
         }
-        String[] methods = {"onCreate", "onNewIntent", "onResume"};
-        int hooked = 0;
-        for (final String name : methods) {
+        int onCreateHooks = 0, onNewIntentHooks = 0, onResumeHooks = 0;
+        for (final Method m : instrumentation.getDeclaredMethods()) {
+            String name = m.getName();
+            boolean isCreate = "callActivityOnCreate".equals(name);
+            boolean isNewIntent = "callActivityOnNewIntent".equals(name);
+            boolean isResume = "callActivityOnResume".equals(name);
+            if (!isCreate && !isNewIntent && !isResume) continue;
+            final String kind = isCreate ? "onCreate" : (isNewIntent ? "onNewIntent" : "onResume");
             try {
-                for (Method m : login.getDeclaredMethods()) {
-                    if (!m.getName().equals(name)) continue;
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam p) {
-                            try {
-                                Intent intent = null;
-                                if (p.args != null && p.args.length > 0 && p.args[0] instanceof Intent) {
-                                    intent = (Intent) p.args[0];
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            if (p.args == null || p.args.length == 0) return;
+                            Object a = p.args[0];
+                            if (!(a instanceof Activity)) return;
+                            Activity activity = (Activity) a;
+                            String cn = activity.getClass().getName();
+                            boolean login = isLoginActivityClass(cn);
+                            if ("onNewIntent".equals(kind)) {
+                                Intent it = (p.args.length > 1 && p.args[1] instanceof Intent)
+                                        ? (Intent) p.args[1] : null;
+                                if (login) {
+                                    XposedEntry.log("[DIAG] LoginActivity." + kind
+                                            + "(" + cn + ") intent=" + summarizeIntent(it)
+                                            + " caller=" + stackHint(6));
                                 }
-                                if (intent == null && p.thisObject instanceof Activity) {
-                                    intent = ((Activity) p.thisObject).getIntent();
+                                return;
+                            }
+                            if ("onCreate".equals(kind)) {
+                                if (login) {
+                                    Intent it = activity.getIntent();
+                                    XposedEntry.log("[DIAG] LoginActivity." + kind
+                                            + "(" + cn + ") intent=" + summarizeIntent(it)
+                                            + " caller=" + stackHint(6));
                                 }
-                                XposedEntry.log("[DIAG] LoginActivity." + name
-                                        + " intent=" + summarizeIntent(intent)
+                                return;
+                            }
+                            // callActivityOnResume: activity flow + detailed login resume
+                            if (!cn.startsWith("com.tencent.mobileqq.")) return;
+                            boolean changed = !cn.equals(lastResumedActivity);
+                            lastResumedActivity = cn;
+                            if (login) {
+                                XposedEntry.log("[DIAG] LoginActivity.onResume(" + cn
+                                        + ") intent=" + summarizeIntent(activity.getIntent())
                                         + " caller=" + stackHint(6));
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-                    hooked++;
-                }
+                            } else if (changed) {
+                                XposedEntry.log("[DIAG] activity resume: " + cn);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                if (isCreate) onCreateHooks++;
+                else if (isNewIntent) onNewIntentHooks++;
+                else onResumeHooks++;
             } catch (Throwable t) {
-                XposedEntry.log("[DIAG] LoginActivity." + name + " hook failed: " + t);
+                XposedEntry.log("[DIAG] Instrumentation." + name + " hook failed: " + t);
             }
         }
-        XposedEntry.log("[DIAG] LoginActivity lifecycle hooks: " + hooked);
+        XposedEntry.log("[DIAG] instrumentation trace hooks: onCreate=" + onCreateHooks
+                + ", onNewIntent=" + onNewIntentHooks + ", onResume=" + onResumeHooks);
+    }
+
+    private static boolean isLoginActivityClass(String cn) {
+        if (cn == null) return false;
+        String lower = cn.toLowerCase(Locale.ROOT);
+        return lower.contains("login") && cn.endsWith("Activity");
     }
 
     // ==================== startActivity -> login ====================
@@ -166,41 +200,6 @@ public class LoginTraceHook {
             }
         } catch (Throwable ignored) {}
         return false;
-    }
-
-    // ==================== Activity resume flow ====================
-
-    private static void hookActivityResumeTrace() {
-        Class<?> instrumentation = XposedHelpers.findClassIfExists("android.app.Instrumentation", null);
-        if (instrumentation == null) {
-            XposedEntry.log("[DIAG] Instrumentation not found, skip resume trace");
-            return;
-        }
-        int hooked = 0;
-        for (Method m : instrumentation.getDeclaredMethods()) {
-            if (!"callActivityOnResume".equals(m.getName())) continue;
-            try {
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam p) {
-                        try {
-                            if (p.args == null || p.args.length == 0) return;
-                            Object a = p.args[0];
-                            if (!(a instanceof Activity)) return;
-                            String cn = a.getClass().getName();
-                            if (!cn.startsWith("com.tencent.mobileqq.")) return;
-                            if (cn.equals(lastResumedActivity)) return;
-                            lastResumedActivity = cn;
-                            XposedEntry.log("[DIAG] activity resume: " + cn);
-                        } catch (Throwable ignored) {}
-                    }
-                });
-                hooked++;
-            } catch (Throwable t) {
-                XposedEntry.log("[DIAG] Instrumentation.callActivityOnResume hook failed: " + t);
-            }
-        }
-        XposedEntry.log("[DIAG] activity resume trace hooks: " + hooked);
     }
 
     // ==================== MsfCore logout/kick signals ====================
