@@ -214,6 +214,8 @@ public final class ModuleStatus {
                 || l.contains("blocked kick worker")
                 || l.contains("kick suppressed")
                 || l.contains("w21")
+                || l.contains("kick_to_login")
+                || l.contains("[diag] execstartactivity")
                 || l.contains("[diag] jump to login")
                 || l.contains("[diag] loginactivity.oncreate")
                 || l.contains("[diag] loginactivity.onnewintent")

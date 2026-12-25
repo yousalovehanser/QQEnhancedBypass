@@ -52,11 +52,16 @@ public class LoginTraceHook {
             XposedEntry.log("[DIAG] startActivity hook failed: " + t);
         }
         try {
+            hookExecStartActivity();
+        } catch (Throwable t) {
+            XposedEntry.log("[DIAG] execStartActivity hook failed: " + t);
+        }
+        try {
             hookMsfLogoutSignals();
         } catch (Throwable t) {
             XposedEntry.log("[DIAG] MsfCore logout hook failed: " + t);
         }
-        XposedEntry.log("[DIAG] login trace diagnostics armed (v2)");
+        XposedEntry.log("[DIAG] login trace diagnostics armed (v3)");
     }
 
     // ==================== LoginActivity lifecycle + activity flow ====================
@@ -194,12 +199,68 @@ public class LoginTraceHook {
 
     private static boolean isLoginIntent(Intent it) {
         try {
+            if (it.getAction() != null && it.getAction().contains("KICK_TO_LOGIN")) return true;
             if (it.getComponent() != null) {
                 String cn = it.getComponent().getClassName();
                 if (cn != null && cn.contains("LoginActivity")) return true;
             }
         } catch (Throwable ignored) {}
         return false;
+    }
+
+    // ==================== Instrumentation.execStartActivity -> login ====================
+    // The 1.0.29 W21 log showed LoginActivity launched with
+    // action=mqq.intent.action.KICK_TO_LOGIN without hitting the Activity /
+    // ContextWrapper / ContextImpl startActivity hooks. Every Activity launch
+    // funnels through Instrumentation.execStartActivity*, so hook it to capture
+    // the QQ-side caller stack that builds the kick intent.
+
+    private static void hookExecStartActivity() {
+        Class<?> instrumentation = XposedHelpers.findClassIfExists("android.app.Instrumentation", null);
+        if (instrumentation == null) {
+            XposedEntry.log("[DIAG] Instrumentation not found, skip execStartActivity trace");
+            return;
+        }
+        int hooked = 0;
+        for (final Method m : instrumentation.getDeclaredMethods()) {
+            String n = m.getName();
+            if (!"execStartActivity".equals(n) && !"execStartActivities".equals(n)
+                    && !"execStartActivityAsUser".equals(n)) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            // Locate the first Intent parameter (signatures vary across API levels).
+            final int intentIdx = firstIntentIndex(pts);
+            if (intentIdx < 0) continue;
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            if (p.args == null || p.args.length <= intentIdx) return;
+                            Object a = p.args[intentIdx];
+                            if (!(a instanceof Intent)) return;
+                            Intent it = (Intent) a;
+                            if (!isLoginIntent(it)) return;
+                            XposedEntry.log("[DIAG] execStartActivity via Instrumentation."
+                                    + m.getName()
+                                    + " intent=" + summarizeIntent(it)
+                                    + " caller=" + stackHint(8));
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                hooked++;
+            } catch (Throwable t) {
+                XposedEntry.log("[DIAG] execStartActivity hook failed: " + m.getName() + " " + t);
+            }
+        }
+        XposedEntry.log("[DIAG] execStartActivity trace hooks: " + hooked);
+    }
+
+    private static int firstIntentIndex(Class<?>[] pts) {
+        if (pts == null) return -1;
+        for (int i = 0; i < pts.length; i++) {
+            if (pts[i] == Intent.class) return i;
+        }
+        return -1;
     }
 
     // ==================== MsfCore logout/kick signals ====================
@@ -281,8 +342,36 @@ public class LoginTraceHook {
         if (v == null) return "null";
         if (v instanceof String) return "\"" + truncate((String) v, 100) + "\"";
         if (v instanceof Number || v instanceof Boolean) return String.valueOf(v);
-        if (v instanceof Bundle) return "Bundle";
+        if (v instanceof Bundle) return expandBundle((Bundle) v, 8);
+        if (v instanceof Enum) return ((Enum<?>) v).name();
         return v.getClass().getSimpleName();
+    }
+
+    private static String expandBundle(Bundle b, int maxKeys) {
+        if (b == null) return "Bundle(null)";
+        StringBuilder sb = new StringBuilder("Bundle{");
+        try {
+            int count = 0;
+            for (String key : b.keySet()) {
+                if (count > 0) sb.append(", ");
+                if (count >= maxKeys) { sb.append("..."); break; }
+                Object v = null;
+                try { v = b.get(key); } catch (Throwable ignored) {}
+                if (v instanceof Bundle) {
+                    sb.append(key).append("=Bundle");
+                } else if (v instanceof String) {
+                    sb.append(key).append("=\"").append(truncate((String) v, 80)).append("\"");
+                } else if (v instanceof Number || v instanceof Boolean) {
+                    sb.append(key).append("=").append(v);
+                } else if (v instanceof Enum) {
+                    sb.append(key).append("=").append(((Enum<?>) v).name());
+                } else {
+                    sb.append(key).append("=").append(v == null ? "null" : v.getClass().getSimpleName());
+                }
+                count++;
+            }
+        } catch (Throwable ignored) {}
+        return sb.append("}").toString();
     }
 
     private static String describeArgs(Object[] args) {
