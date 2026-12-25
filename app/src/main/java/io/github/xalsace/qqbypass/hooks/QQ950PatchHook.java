@@ -5,6 +5,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
@@ -89,7 +90,8 @@ public class QQ950PatchHook {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                     p.setResult(null); // void - crash-safe
-                    XposedEntry.log("[QQ950] blocked kick worker (kick suppressed)");
+                    XposedEntry.log("[QQ950] blocked kick worker (kick suppressed): " + m.getName()
+                            + " args=" + describeArgs(p.args) + " caller=" + callerHint());
                 }
             });
             hooked++;
@@ -98,6 +100,7 @@ public class QQ950PatchHook {
         if (hooked == 0) {
             XposedEntry.log("[QQ950] no kick worker matched signature (void + LogoutReason)");
         }
+        hookKickEntryDiagnostics(clazz);
         UnifiedHookCoordinator.recordMetric("qq950.kick", hooked);
     }
 
@@ -130,8 +133,9 @@ public class QQ950PatchHook {
                         // Observe only: blocking this path may leave UID/ticket state
                         // inconsistent and cause downstream crashes. Keep logging so
                         // the actual kick channel is visible in the status export.
-                        XposedEntry.log("[QQ950] observed ntlogin ticket kick: "
-                                + (err == null ? "(null)" : err));
+                        XposedEntry.log("[QQ950] observed ntlogin ticket kick: err="
+                                + (err == null ? "(null)" : err) + " args=" + describeArgs(p.args)
+                                + " caller=" + callerHint());
                     }
                 });
                 hooked++;
@@ -160,7 +164,7 @@ public class QQ950PatchHook {
                 protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
                     // Observe only (see ntlogin.ao.f above); do not force a
                     // half-logged-in state that may crash the login UI.
-                    XposedEntry.log("[QQ950] observed UidServiceImpl.kickToLoginPage");
+                    XposedEntry.log("[QQ950] observed UidServiceImpl.kickToLoginPage caller=" + callerHint());
                 }
             });
             hooked++;
@@ -170,6 +174,102 @@ public class QQ950PatchHook {
             XposedEntry.log("[QQ950] no no-arg void kickToLoginPage in UidServiceImpl");
         }
         UnifiedHookCoordinator.recordMetric("qq950.uid_kick", hooked);
+    }
+
+    /**
+     * Diagnostic-only observation of NTKickProcessor entry points (especially
+     * a(AppRuntime, KickedInfo)); these hooks never change return values.
+     */
+    private static void hookKickEntryDiagnostics(Class<?> clazz) {
+        int diagnostics = 0;
+        for (Method m : clazz.getDeclaredMethods()) {
+            if (Modifier.isAbstract(m.getModifiers()) || Modifier.isStatic(m.getModifiers())) continue;
+            boolean mentionsKick = false;
+            boolean hasLogoutReason = false;
+            for (Class<?> pt : m.getParameterTypes()) {
+                String n = pt.getName();
+                if (n.contains("KickedInfo")) mentionsKick = true;
+                if (n.contains("LogoutReason")) { mentionsKick = true; hasLogoutReason = true; }
+            }
+            if (!mentionsKick) continue;
+            // The void + LogoutReason worker is already hooked by hookKickBackstop().
+            if (m.getReturnType() == void.class && hasLogoutReason) continue;
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            XposedEntry.log("[QQ950] observed NTKickProcessor." + m.getName()
+                                    + " args=" + describeArgs(p.args) + " caller=" + callerHint());
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                diagnostics++;
+                XposedEntry.log("[QQ950] hook kick diagnostics: " + m.getName());
+            } catch (Throwable t) {
+                XposedEntry.log("[QQ950] kick diagnostics hook failed: " + m.getName() + " " + t);
+            }
+        }
+        if (diagnostics == 0) {
+            XposedEntry.log("[QQ950] no NTKickProcessor entry diagnostics hooked");
+        }
+    }
+
+    private static String describeArgs(Object[] args) {
+        if (args == null || args.length == 0) return "[]";
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < args.length; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(safeArgSummary(args[i]));
+        }
+        return sb.append("]").toString();
+    }
+
+    private static String safeArgSummary(Object arg) {
+        if (arg == null) return "null";
+        if (arg instanceof String || arg instanceof Number || arg instanceof Boolean) {
+            return String.valueOf(arg);
+        }
+        try {
+            Class<?> c = arg.getClass();
+            StringBuilder sb = new StringBuilder(c.getName()).append("{");
+            int count = 0;
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(arg);
+                    if (v == null || v instanceof String || v instanceof Number || v instanceof Boolean) {
+                        if (count++ > 0) sb.append(", ");
+                        sb.append(f.getName()).append("=").append(v);
+                        if (count >= 12) { sb.append(", ..."); break; }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return sb.append("}").toString();
+        } catch (Throwable t) {
+            return arg.getClass().getName();
+        }
+    }
+
+    private static String callerHint() {
+        try {
+            StackTraceElement[] stack = new Throwable().getStackTrace();
+            StringBuilder sb = new StringBuilder();
+            int added = 0;
+            for (StackTraceElement e : stack) {
+                String cn = e.getClassName();
+                if (cn.startsWith("de.robv.android.xposed")
+                        || cn.startsWith("java.lang.reflect")
+                        || cn.equals(QQ950PatchHook.class.getName())) continue;
+                if (added > 0) sb.append(" <- ");
+                sb.append(cn).append(".").append(e.getMethodName());
+                if (++added >= 4) break;
+            }
+            return sb.length() == 0 ? "(unknown)" : sb.toString();
+        } catch (Throwable t) {
+            return "(unavailable)";
+        }
     }
 
     /**
