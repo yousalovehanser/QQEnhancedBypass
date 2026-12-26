@@ -13,7 +13,6 @@
 #include <sys/stat.h>
 #include <ctype.h>
 #include <string>
-#include <execinfo.h>
 
 namespace hook_libc {
 
@@ -233,30 +232,13 @@ static bool is_suspicious_needle(const void* needle, size_t len) {
     return false;
 }
 
-// Best-effort caller library basename for diagnostics (skip our own layers).
-static const char* caller_lib_basename() {
-    void* frames[10];
-    int n = backtrace(frames, 10);
-    for (int i = 1; i < n; i++) {
-        Dl_info info;
-        if (dladdr(frames[i], &info) && info.dli_fname) {
-            const char* fn = info.dli_fname;
-            if (strstr(fn, "bytehook") || strstr(fn, "native-bypass")
-                || strstr(fn, "/libc.so") || strstr(fn, "libdl.so")) continue;
-            const char* slash = strrchr(fn, '/');
-            return slash ? slash + 1 : fn;
-        }
-    }
-    return "?";
-}
-
 // fopen 代理：重定向 maps/smaps/mountinfo/mounts/status
 static FILE* fake_fopen(const char* path, const char* mode) {
     BYTEHOOK_STACK_SCOPE();
 
     ProcKind kind = proc_kind(path);
     if (kind != PROC_NONE && !t_in_filter) {
-        diag_record("proc", "fopen %s by %.40s", path ? path : "?", caller_lib_basename());
+        diag_record("proc", "intercepted fopen: %s", path ? path : "?");
         LOGI("Intercepted fopen: %s", path);
         t_in_filter = true;
         FILE* fake = build_filtered_proc(path, kind);
@@ -286,7 +268,7 @@ static int fake_open(const char* pathname, int flags, ...) {
 
     ProcKind kind = proc_kind(pathname);
     if (kind != PROC_NONE && !t_in_filter) {
-        diag_record("proc", "open %s by %.40s", pathname ? pathname : "?", caller_lib_basename());
+        diag_record("proc", "intercepted open: %s", pathname);
         t_in_filter = true;
         FILE* fake = build_filtered_proc(pathname, kind);
         t_in_filter = false;
