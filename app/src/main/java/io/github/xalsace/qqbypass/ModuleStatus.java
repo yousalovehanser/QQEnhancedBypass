@@ -59,6 +59,7 @@ public final class ModuleStatus {
     private static File prev1File;
     private static File prev2File;
     private static File lastKickFile;
+    private static File serverKickFile;
     private static boolean storageReady;
     private static boolean sessionRotated;
     private static String lastKickRecord;
@@ -108,6 +109,10 @@ public final class ModuleStatus {
             File dir = new File(base, "qeb_logs");
             if (!dir.exists() && !dir.mkdirs()) return;
             logDir = dir;
+            // 1.0.36: :MSF subprocess persists the server force-offline signal here
+            // so the main-process status export can show it even when the main
+            // process never reaches a local KICK_TO_LOGIN intent.
+            serverKickFile = new File(dir, "last_server_kick.txt");
             if (!mainProcess) {
                 // 1.0.34: subprocesses (:MSF etc.) run FEKit/QSec/sign hooks too;
                 // persist their logs separately so export from the main process
@@ -273,6 +278,11 @@ public final class ModuleStatus {
         if (!mainProcess) {
             // 1.0.34: persist subprocess (:MSF etc.) logs to sub_<proc>.log
             if (!storageReady) tryInitStorageLocked();
+            if (storageReady && important && isServerKickSignal(message)) {
+                writeTextFileLocked(serverKickFile,
+                        FULL_TIME_FORMAT.format(now) + " [" + processName + "] "
+                                + (message == null ? "" : message));
+            }
             if (storageReady && subFile != null) {
                 try {
                     if (subFile.length() > 400 * 1024L) {
@@ -333,6 +343,52 @@ public final class ModuleStatus {
         } finally {
             if (out != null) {
                 try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** 1.0.36: server force-offline lines observed in :MSF / sub processes. */
+    private static boolean isServerKickSignal(String message) {
+        if (message == null) return false;
+        String l = message.toLowerCase(Locale.ROOT);
+        return l.contains("rspmsfforceoffline")
+                || l.contains("dispatchEvent cmd=onkicked".toLowerCase(Locale.ROOT));
+    }
+
+    private static void writeTextFileLocked(File file, String text) {
+        if (file == null || text == null) return;
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(file, false);
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            out.getFD().sync();
+        } catch (Throwable ignored) {
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static String readSmallTextLocked(File file) {
+        if (file == null || !file.isFile()) return "";
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(file), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
             }
         }
     }
@@ -400,7 +456,7 @@ public final class ModuleStatus {
 
     private static String lastKickSummaryLocked() {
         if (lastKickRecord == null || lastKickRecord.trim().isEmpty()) {
-            return "未捕获到本地踢线事件（可能为服务端静默下线）";
+            return "未捕获到下线/踢线事件";
         }
         String s = lastKickRecord.trim();
         return s.length() > 260 ? s.substring(0, 260) + "..." : s;
@@ -612,7 +668,16 @@ public final class ModuleStatus {
             sb.append("（").append(entryDetail).append("）");
         }
         sb.append('\n');
-        sb.append("上次本地踢线记录：").append(lastKickSummaryLocked()).append('\n');
+        // 1.0.36: re-read last_kick.txt so a record written by another
+        // process/earlier instance is reflected; also show the :MSF server
+        // force-offline signal separately.
+        loadLastKickLocked();
+        sb.append("上次下线/踢线记录：").append(lastKickSummaryLocked()).append('\n');
+        String serverKick = readSmallTextLocked(serverKickFile);
+        if (!serverKick.isEmpty()) {
+            String sk = serverKick.length() > 260 ? serverKick.substring(0, 260) + "..." : serverKick;
+            sb.append("上次服务端强制下线（:MSF）：").append(sk.replace('\n', ' ')).append('\n');
+        }
         sb.append("\n---- 本次会话日志（落盘保留，最多 ")
                 .append(MAX_CURRENT_EXPORT_LINES).append(" 行）----\n");
         if (storageReady && sessionFile != null && sessionFile.isFile()) {

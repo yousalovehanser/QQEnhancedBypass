@@ -99,6 +99,47 @@ public final class FEKitTraceHook {
         return s;
     }
 
+    /**
+     * 1.0.36: byte[] returns (getLiteSign / getFeKitAttach / getEstInfo / ...)
+     * are logged with a short hex head so we can compare payloads across
+     * sessions (e.g. whether the 150-byte FEKit attach changes after login).
+     */
+    private static String byteSummary(Object r) {
+        if (!(r instanceof byte[])) return clip(r, 60);
+        byte[] b = (byte[]) r;
+        StringBuilder sb = new StringBuilder("len=").append(b.length);
+        int n = Math.min(b.length, 24);
+        if (n > 0) {
+            sb.append(" hex=");
+            for (int i = 0; i < n; i++) {
+                sb.append(String.format("%02x", b[i]));
+            }
+            if (b.length > n) sb.append("..");
+        }
+        return sb.toString();
+    }
+
+    /** Shallow caller hint (skips Xposed/reflect frames) for low-traffic hooks. */
+    private static String callerHint() {
+        try {
+            StackTraceElement[] stack = new Throwable().getStackTrace();
+            StringBuilder sb = new StringBuilder();
+            int added = 0;
+            for (StackTraceElement e : stack) {
+                String cn = e.getClassName();
+                if (cn.startsWith("de.robv.android.xposed")
+                        || cn.startsWith("java.lang.reflect")
+                        || cn.equals(FEKitTraceHook.class.getName())) continue;
+                if (added > 0) sb.append(" <- ");
+                sb.append(cn).append(".").append(e.getMethodName());
+                if (++added >= 4) break;
+            }
+            return sb.length() == 0 ? "(unknown)" : sb.toString();
+        } catch (Throwable t) {
+            return "(unavailable)";
+        }
+    }
+
     private static int byteLen(Object field) {
         if (field instanceof byte[]) return ((byte[]) field).length;
         return -1;
@@ -247,17 +288,18 @@ public final class FEKitTraceHook {
         String[] methods = {"detectMethod", "getSignEntry", "getSign", "getLiteSign",
                 "getFeKitAttach", "getEstInfo", "doReport", "reportLog", "updateO3DID"};
         for (final String name : methods) {
+            final boolean wantCaller = name.equals("getFeKitAttach")
+                    || name.equals("getLiteSign") || name.equals("getEstInfo");
             hookAll(qsec, name, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     Object r = p.getResult();
-                    String rsum;
-                    if (r instanceof byte[]) rsum = "len=" + ((byte[]) r).length;
-                    else rsum = clip(r, 60);
+                    String rsum = byteSummary(r);
                     throttled("qsec:" + name + ":" + clip(java.util.Arrays.toString(p.args), 50),
                             "[FEKIT-TRACE] QSec." + name
                                     + " args=" + clip(java.util.Arrays.toString(p.args), 80)
-                                    + " -> " + rsum);
+                                    + " -> " + rsum
+                                    + (wantCaller ? " caller=" + callerHint() : ""));
                 }
             }, hooked);
         }

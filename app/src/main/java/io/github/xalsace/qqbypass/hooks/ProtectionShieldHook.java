@@ -125,6 +125,23 @@ public final class ProtectionShieldHook {
             "autodaily", "dexkit"
     };
 
+    // 1.0.36: our own log lines (session.log / sub_*.log / logcat tags) contain
+    // the same markers, so the readLine filter was swallowing them ("filter
+    // stream line <...lspatch...>"). Lines carrying one of these tags are
+    // skipped so diagnostics stay intact.
+    private static final String[] OWN_LOG_MARKERS = {
+            "[diag]", "[ndiag]", "[fekit", "[qq950]", "[shield]", "[hook]",
+            "[proc]", "[java]", "[coordinator]", "[日志节流]", "[lib]",
+            "===== qeb", "=== qq enhanced", "qqsettingentry:"
+    };
+
+    private static boolean isOwnLogLine(String lower) {
+        for (String tag : OWN_LOG_MARKERS) {
+            if (lower.contains(tag)) return true;
+        }
+        return false;
+    }
+
     private ProtectionShieldHook() {}
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -297,13 +314,20 @@ public final class ProtectionShieldHook {
             XposedEntry.log("[shield] QSecChannelImpl not found");
         }
 
-        // QSecRptControllerImpl: qqprotect report controller
+        // QSecRptControllerImpl: verified on QQ 9.3.50 dex — this class is a stub
+        // with 0 declared methods (only <clinit>; superclass com.tencent.qqprotect.common.c
+        // is empty too). So "hooked=0" is expected, not a missed hook; the live
+        // report paths in 9.3.50 are QSecChannelImpl.feEnvReport + QSec.doReport/reportLog.
         Class<?> qsecRpt = XposedHelpers.findClassIfExists(
                 "com.tencent.qqprotect.common.QSecRptControllerImpl", cl);
         if (qsecRpt != null) {
             int n = hookBeforeDefault(qsecRpt,
                     new String[]{"sendMessage", "report", "send", "b", "a"}, "QSecRptControllerImpl");
-            XposedEntry.log("[shield] QSecRptControllerImpl hooked=" + n);
+            int declared = 0;
+            try { declared = qsecRpt.getDeclaredMethods().length; } catch (Throwable ignored) {}
+            XposedEntry.log("[shield] QSecRptControllerImpl hooked=" + n
+                    + " declared=" + declared
+                    + (declared == 0 ? " (stub class in 9.3.50, expected)" : ""));
         } else {
             XposedEntry.log("[shield] QSecRptControllerImpl not found");
         }
@@ -396,6 +420,7 @@ public final class ProtectionShieldHook {
                         param.setResult("TracerPid:\t0");
                         return;
                     }
+                    if (isOwnLogLine(lower)) return;
                     for (String marker : LINE_MARKERS) {
                         if (lower.contains(marker)) {
                             param.setResult("#");
