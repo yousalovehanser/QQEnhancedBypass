@@ -233,22 +233,27 @@ public final class ModuleStatus {
     private static boolean isKickRelated(String message) {
         if (message == null) return false;
         String l = message.toLowerCase(Locale.ROOT);
-        // Only real kick observations/suppressions count; hook registration lines
-        // such as "[QQ950] hooked UidServiceImpl.kickToLoginPage()" must not.
-        return l.contains("observed ntkickprocessor")
+        // 1.0.35: only real kick observations/suppressions count. In 1.0.34
+        // any LoginActivity.onResume/onCreate/execStartActivity line (e.g.
+        // tapping the kick notification later) overwrote last_kick.txt.
+        if (l.contains("observed ntkickprocessor")
                 || l.contains("observed ntlogin ticket kick")
                 || l.contains("observed uidserviceimpl.kicktologinpage")
                 || l.contains("blocked kick worker")
                 || l.contains("kick suppressed")
-                || l.contains("w21")
-                || l.contains("kick_to_login")
-                || l.contains("[diag] execstartactivity")
-                || (l.contains("[diag] notification posted")
-                        && (l.contains("下线") || l.contains("失效") || l.contains("异常")))
-                || l.contains("[diag] jump to login")
-                || l.contains("[diag] loginactivity.oncreate")
-                || l.contains("[diag] loginactivity.onnewintent")
-                || l.contains("[diag] loginactivity.onresume");
+                || l.contains("w21")) {
+            return true;
+        }
+        // Server force-offline / KICK_TO_LOGIN intent lines only.
+        if (l.contains("action=mqq.intent.action.kick_to_login")) return true;
+        if (l.contains("rspmsfforceoffline") || l.contains("dispatchEvent cmd=onkicked".toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        if (l.contains("[diag] notification posted")
+                && (l.contains("下线") || l.contains("失效") || l.contains("异常"))) {
+            return true;
+        }
+        return false;
     }
 
     private static void rawEmitLocked(String message) {
@@ -401,7 +406,44 @@ public final class ModuleStatus {
         return s.length() > 260 ? s.substring(0, 260) + "..." : s;
     }
 
-    private static String subProcessesTextLocked(int maxLinesPerFile) {
+    private static String readHeadTailLocked(File file, int headLines, int tailLines) {
+        if (file == null || !file.isFile()) return "";
+        List<String> all = new ArrayList<>();
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(file), StandardCharsets.UTF_8));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                all.add(line);
+                if (all.size() > 12000) {
+                    // Keep reading only the end if a subprocess log is huge.
+                    all.remove(0);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+        if (all.isEmpty()) return "";
+        if (all.size() <= headLines + tailLines + 2) {
+            StringBuilder sb = new StringBuilder();
+            for (String line : all) sb.append(line).append('\n');
+            return sb.toString();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < headLines; i++) sb.append(all.get(i)).append('\n');
+        sb.append("…（中间省略 ").append(all.size() - headLines - tailLines)
+                .append(" 行）…\n");
+        for (int i = all.size() - tailLines; i < all.size(); i++) {
+            sb.append(all.get(i)).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static String subProcessesTextLocked(int headLines, int tailLines) {
         if (logDir == null) return "";
         File[] files = logDir.listFiles();
         if (files == null) return "";
@@ -413,7 +455,7 @@ public final class ModuleStatus {
         Collections.sort(subs, (a, b) -> a.getName().compareTo(b.getName()));
         StringBuilder sb = new StringBuilder();
         for (File f : subs) {
-            String t = readTailLocked(f, maxLinesPerFile);
+            String t = readHeadTailLocked(f, headLines, tailLines);
             if (t.isEmpty()) continue;
             if (sb.length() > 0) sb.append('\n');
             sb.append("【").append(f.getName()).append("】\n").append(t);
@@ -581,9 +623,9 @@ public final class ModuleStatus {
         }
         sb.append("\n---- 历史会话日志（落盘保留）----\n");
         sb.append(previousSessionsTextLocked(MAX_PREV_LINES));
-        String subText = subProcessesTextLocked(260);
+        String subText = subProcessesTextLocked(150, 600);
         if (!subText.isEmpty()) {
-            sb.append("\n---- 子进程日志（:MSF 等，最多每文件 260 行）----\n");
+            sb.append("\n---- 子进程日志（:MSF 等，每文件头 150 行 + 尾 600 行）----\n");
             sb.append(subText);
         }
         return sb.toString();

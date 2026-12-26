@@ -13,6 +13,8 @@
 #include <sys/stat.h>
 #include <ctype.h>
 #include <string>
+#include <set>
+#include <pthread.h>
 
 namespace hook_libc {
 
@@ -139,6 +141,73 @@ static ProcKind proc_kind(const char* path) {
     return PROC_NONE;
 }
 
+static const char* proc_kind_name(ProcKind kind) {
+    switch (kind) {
+        case PROC_MAPS: return "maps";
+        case PROC_SMAPS: return "smaps";
+        case PROC_MOUNTINFO: return "mountinfo";
+        case PROC_MOUNTS: return "mounts";
+        case PROC_STATUS: return "status";
+        default: return "proc";
+    }
+}
+
+// 1.0.35: aggregate hidden /proc lines instead of emitting one diag entry per
+// line. In 1.0.34 a single startup maps/smaps read produced >130 NDIAG lines
+// and saturated the 160-entry diag ring, hiding every later fekit/turing hit.
+struct ProcHideAgg {
+    int total = 0;
+    int framework = 0;
+    int module = 0;
+    int storage = 0;
+    int other = 0;
+};
+
+static std::set<std::string> g_logged_hidden_paths;
+static pthread_mutex_t g_hidden_path_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void note_hidden_proc_line(const char* kind, const char* line, ProcHideAgg& agg) {
+    if (!line || !line[0]) return;
+    std::string lower(line);
+    for (char& c : lower) c = (char)tolower((unsigned char)c);
+    agg.total++;
+    if (contains_any_token(lower, kBlacklist)) agg.framework++;
+    else if (contains_any_token(lower, kModuleBlacklist)) agg.module++;
+    else if (lower.find("/storage/emulated") != std::string::npos
+             || lower.find("/sdcard") != std::string::npos) agg.storage++;
+    else agg.other++;
+
+    std::string trimmed(line);
+    while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r')) {
+        trimmed.pop_back();
+    }
+    std::string path;
+    size_t sp = trimmed.find_last_of(" \t");
+    if (sp != std::string::npos) {
+        std::string tail = trimmed.substr(sp + 1);
+        if (!tail.empty() && tail[0] == '/') path = tail;
+    }
+    if (path.empty()) path = trimmed;
+    if (path.size() > 140) path = path.substr(0, 140);
+
+    pthread_mutex_lock(&g_hidden_path_mu);
+    bool fresh = false;
+    if (g_logged_hidden_paths.size() < 40 && g_logged_hidden_paths.insert(path).second) {
+        fresh = true;
+    }
+    pthread_mutex_unlock(&g_hidden_path_mu);
+    if (fresh) {
+        diag_record("proc", "hid %s: %s", kind, path.c_str());
+    }
+}
+
+static void flush_hidden_agg(ProcKind kind, const ProcHideAgg& agg) {
+    if (agg.total <= 0) return;
+    diag_record("proc", "hid %s total=%d fw=%d mod=%d storage=%d other=%d",
+                proc_kind_name(kind), agg.total, agg.framework, agg.module,
+                agg.storage, agg.other);
+}
+
 // Read a sensitive /proc file through the REAL libc fopen and write a sanitized
 // temporary stream (maps/smaps/mountinfo filtered, status TracerPid -> 0).
 static FILE* build_filtered_proc(const char* path, ProcKind kind) {
@@ -156,6 +225,7 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
 
     char line[1024];
     bool skip_smaps_block = false;
+    ProcHideAgg agg;
     while (real_fgets(line, sizeof(line), real)) {
         if (kind == PROC_STATUS) {
             if (strncmp(line, "TracerPid:", 10) == 0) {
@@ -173,13 +243,7 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
             if (header) {
                 skip_smaps_block = line_has_blacklist(line);
                 if (skip_smaps_block) {
-                    char clean[100];
-                    size_t cl = strlen(line);
-                    while (cl > 0 && (line[cl - 1] == '\n' || line[cl - 1] == '\r')) cl--;
-                    if (cl > sizeof(clean) - 1) cl = sizeof(clean) - 1;
-                    memcpy(clean, line, cl);
-                    clean[cl] = 0;
-                    diag_record("proc", "hid smaps: %.90s", clean);
+                    note_hidden_proc_line("smaps", line, agg);
                 } else {
                     fputs(line, fake);
                 }
@@ -195,16 +259,11 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
         if (!line_has_blacklist(line)) {
             fputs(line, fake);
         } else if (kind == PROC_MAPS || kind == PROC_MOUNTINFO || kind == PROC_MOUNTS) {
-            char clean[100];
-            size_t cl = strlen(line);
-            while (cl > 0 && (line[cl - 1] == '\n' || line[cl - 1] == '\r')) cl--;
-            if (cl > sizeof(clean) - 1) cl = sizeof(clean) - 1;
-            memcpy(clean, line, cl);
-            clean[cl] = 0;
-            diag_record("proc", "hid map: %.90s", clean);
+            note_hidden_proc_line(proc_kind_name(kind), line, agg);
         }
     }
 
+    flush_hidden_agg(kind, agg);
     fclose(real);
     rewind(fake);
     return fake;

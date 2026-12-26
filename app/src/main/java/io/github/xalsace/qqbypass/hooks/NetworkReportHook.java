@@ -46,7 +46,14 @@ public class NetworkReportHook {
         "OidbSvcTrpcTcp.0x9c01_0",
         "OidbSvcTrpcTcp.0x9c02_0",
         "OidbSvcTrpcTcp.0x9c0c_0",
-        "OidbSvcTrpcTcp.0x9cdf_1"
+        "OidbSvcTrpcTcp.0x9cdf_1",
+        // 1.0.35: absorbed from old WeChatTablet QQSecurityShield. These are
+        // pure log/qimei-upload report channels (not login handshake commands;
+        // turing/qsec/wtlogin.* remain intentionally unblocked).
+        "clilogsvc.uploadreq",
+        "ssoqimeicheckreport",
+        "qimeireport",
+        "qqlog_server.portal"
     };
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {

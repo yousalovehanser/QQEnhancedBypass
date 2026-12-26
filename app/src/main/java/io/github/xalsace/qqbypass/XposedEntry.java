@@ -112,6 +112,17 @@ public class XposedEntry implements IXposedHookLoadPackage {
             log("FEKitGuardHook error: " + t.getMessage());
         }
 
+        // 1.0.35: absorb the tablet/fuwh-time Java protection into QEB:
+        // hidden package list (modules + old wxtablet extra list), QSec report
+        // blocks, BufferedReader /proc filter, SystemProperties/Settings flags.
+        // Runs in ALL processes and before DynamicRootDetectionHook installs
+        // the PackageManager hooks (they read ProtectionShieldHook.isHiddenPackage).
+        try {
+            ProtectionShieldHook.hook(lpparam);
+        } catch (Throwable t) {
+            logError("ProtectionShieldHook error", t);
+        }
+
         // === DexKit Dynamic Detection (Background Thread) ===
         // Scan for obfuscated detection points to avoid version-specific hardcoding
         if (dexKitEnabled) new Thread(() -> {

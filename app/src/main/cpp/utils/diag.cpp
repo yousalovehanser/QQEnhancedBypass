@@ -4,23 +4,31 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <deque>
 #include <map>
-#include <vector>
+#include <string>
 
 namespace {
 
+// 1.0.35: fixed ring. In 1.0.34 once kMaxEntries unique lines were recorded,
+// every later NEW line was silently dropped (startup maps/smaps flooded it).
+// Now the oldest entry is evicted so recent hook hits stay visible.
 const size_t kMaxEntries = 160;
-const size_t kMaxLen = 200;
+const size_t kMaxLen = 240;
+
+struct DiagEntry {
+    int seen;
+    int reported;
+};
 
 pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-std::map<std::string, int> g_seen;
-std::map<std::string, int> g_reported;
-std::vector<std::string> g_order;
+std::map<std::string, DiagEntry> g_entries;
+std::deque<std::string> g_order;
 
 } // namespace
 
 void diag_record(const char* category, const char* fmt, ...) {
-    char body[160];
+    char body[200];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(body, sizeof(body), fmt, ap);
@@ -30,12 +38,17 @@ void diag_record(const char* category, const char* fmt, ...) {
     snprintf(line, sizeof(line), "[%s] %s", category ? category : "?", body);
 
     pthread_mutex_lock(&g_mu);
-    auto it = g_seen.find(line);
-    if (it != g_seen.end()) {
-        it->second++;
-    } else if (g_order.size() < kMaxEntries) {
+    auto it = g_entries.find(line);
+    if (it != g_entries.end()) {
+        it->second.seen++;
+    } else {
+        while (g_order.size() >= kMaxEntries) {
+            const std::string& oldest = g_order.front();
+            g_entries.erase(oldest);
+            g_order.pop_front();
+        }
         g_order.emplace_back(line);
-        g_seen[line] = 1;
+        g_entries[line] = DiagEntry{1, 0};
     }
     pthread_mutex_unlock(&g_mu);
 }
@@ -44,8 +57,10 @@ std::string diag_drain() {
     std::string out;
     pthread_mutex_lock(&g_mu);
     for (const auto& key : g_order) {
-        int seen = g_seen[key];
-        int reported = g_reported[key];
+        auto it = g_entries.find(key);
+        if (it == g_entries.end()) continue;
+        int seen = it->second.seen;
+        int reported = it->second.reported;
         if (seen == reported) continue;
         if (!out.empty()) out.push_back('\n');
         if (seen > 1) {
@@ -54,7 +69,7 @@ std::string diag_drain() {
             out += prefix;
         }
         out += key;
-        g_reported[key] = seen;
+        it->second.reported = seen;
     }
     pthread_mutex_unlock(&g_mu);
     return out;

@@ -98,7 +98,12 @@ public class DynamicRootDetectionHook {
             String[] methods = {
                 "getPackageInfo", "getApplicationInfo", "getActivityInfo", "getServiceInfo",
                 "getInstalledPackages", "getInstalledApplications", "queryIntentActivities",
-                "queryBroadcastReceivers", "queryServices", "queryContentProviders"
+                "queryBroadcastReceivers", "queryServices", "queryContentProviders",
+                // 1.0.35: cover AsUser / multi-package / uid variants too
+                "getPackageInfoAsUser", "getApplicationInfoAsUser",
+                "getInstalledPackagesAsUser", "getInstalledApplicationsAsUser",
+                "queryIntentActivitiesAsUser", "queryIntentServices", "queryIntentReceivers",
+                "queryIntentActivityOptions", "getPackagesForUid", "getPackagesHoldingPermissions"
             };
             int hooked = 0;
             for (String name : methods) {
@@ -134,25 +139,59 @@ public class DynamicRootDetectionHook {
                     throw new android.content.pm.PackageManager.NameNotFoundException(
                             "Package not found: " + pkg);
                 }
+                if (ProtectionShieldHook.isHiddenPackage(pkg)) {
+                    ProtectionShieldHook.logHiddenPackageQuery(
+                            ((java.lang.reflect.Method) param.method).getName(), pkg);
+                    Class<?> rt = ((java.lang.reflect.Method) param.method).getReturnType();
+                    if (rt != void.class && !rt.isPrimitive()
+                            && !List.class.isAssignableFrom(rt) && !rt.isArray()) {
+                        param.setResult(null);
+                        return;
+                    }
+                }
             }
         }
     }
 
     private static void filterPackageListResult(XC_MethodHook.MethodHookParam param) {
         Object result = param.getResult();
-        if (!(result instanceof List)) return;
         try {
+            if (result instanceof String[]) {
+                // getPackagesForUid(int) returns String[]
+                String[] src = (String[]) result;
+                java.util.ArrayList<String> kept = null;
+                for (int i = 0; i < src.length; i++) {
+                    String pkg = src[i];
+                    if (pkg != null && (isSuspiciousPackage(pkg)
+                            || ProtectionShieldHook.isHiddenPackage(pkg))) {
+                        if (kept == null) {
+                            kept = new java.util.ArrayList<>(src.length);
+                            for (int j = 0; j < i; j++) kept.add(src[j]);
+                        }
+                        ProtectionShieldHook.logHiddenPackageQuery("getPackagesForUid", pkg);
+                    } else if (kept != null) {
+                        kept.add(pkg);
+                    }
+                }
+                if (kept != null) {
+                    param.setResult(kept.toArray(new String[0]));
+                }
+                return;
+            }
+            if (!(result instanceof List)) return;
             List<?> src = (List<?>) result;
             java.util.ArrayList<Object> filtered = null;
             for (int i = 0; i < src.size(); i++) {
                 Object item = src.get(i);
                 String pkg = extractPackageName(item);
-                if (pkg != null && isSuspiciousPackage(pkg)) {
+                if (pkg != null && (isSuspiciousPackage(pkg)
+                        || ProtectionShieldHook.isHiddenPackage(pkg))) {
                     if (filtered == null) {
                         filtered = new java.util.ArrayList<>(src.size());
                         for (int j = 0; j < i; j++) filtered.add(src.get(j));
                     }
-                    XposedEntry.log("Package query result filtered: " + pkg);
+                    ProtectionShieldHook.logFilteredPackages(
+                            ((java.lang.reflect.Method) param.method).getName(), 1);
                 } else if (filtered != null) {
                     filtered.add(item);
                 }
