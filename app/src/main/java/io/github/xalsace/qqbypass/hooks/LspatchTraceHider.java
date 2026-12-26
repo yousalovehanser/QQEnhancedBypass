@@ -3,8 +3,10 @@ package io.github.xalsace.qqbypass.hooks;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -22,8 +24,13 @@ import io.github.xalsace.qqbypass.XposedEntry;
  *  - host cache/qeb_probe_* (temporary probe APKs)
  *  - AssetManager.list() entries "lspatch" / "vector" in the host APK assets
  *
- * Only Java API layer; native /proc enumeration is handled elsewhere or out of
- * scope for phase 1.
+ * 1.0.42 phase 2: additionally hide in-memory Xposed/LSPatch/JEB traces from QQ:
+ *  - Throwable.getStackTrace() / Thread.getStackTrace() / Thread.getAllStackTraces()
+ *  - ClassLoader.loadClass() / Class.forName() probes for framework classes
+ *  - ClassLoader.getResource()/getResourceAsStream() probes for framework resources
+ *  - ClassLoader.toString() sanitization
+ * Trusted callers (QEB / LSPatch / Xposed framework itself) are never filtered.
+ * Native /proc enumeration is handled by the native bypass layer.
  */
 public final class LspatchTraceHider {
 
@@ -31,6 +38,24 @@ public final class LspatchTraceHider {
     private static volatile boolean installed = false;
     private static final AtomicInteger HIDDEN_LOGS = new AtomicInteger();
     private static final AtomicInteger LIST_LOGS = new AtomicInteger();
+    private static final AtomicInteger MEMORY_LOGS = new AtomicInteger();
+    private static final ThreadLocal<Boolean> RAW_STACK_FOR_TRUST = new ThreadLocal<>();
+
+    private static final String[] FRAMEWORK_CLASS_PREFIXES = {
+            "de.robv.android.xposed.",
+            "org.lsposed.",
+            "org.matrix.vector.",
+            "me.weishu.",
+            "io.github.xalsace.qqbypass."
+    };
+
+    private static final String[] SENSITIVE_RESOURCE_PREFIXES = {
+            "de/robv/android/xposed/",
+            "org/lsposed/",
+            "org/matrix/vector/",
+            "me/weishu/",
+            "io/github/xalsace/qqbypass/"
+    };
 
     private LspatchTraceHider() {}
 
@@ -48,8 +73,15 @@ public final class LspatchTraceHider {
         fileHooks += hookFileList("list");
         fileHooks += hookFileList("listFiles");
         int assetHooks = hookAssetList();
+        int memoryHooks = 0;
+        try {
+            memoryHooks = hookMemoryTraceHiding();
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory trace hider error: " + t);
+        }
         XposedEntry.log("[shield] lspatch trace hider installed: fileHooks=" + fileHooks
                 + " assetListHooks=" + assetHooks
+                + " memoryHooks=" + memoryHooks
                 + " bases=" + hostBases.size());
     }
 
@@ -124,6 +156,8 @@ public final class LspatchTraceHider {
      * only QQ's calls should see the hidden entries.
      */
     private static boolean isTrustedCaller() {
+        boolean prev = Boolean.TRUE.equals(RAW_STACK_FOR_TRUST.get());
+        RAW_STACK_FOR_TRUST.set(Boolean.TRUE);
         try {
             StackTraceElement[] st = Thread.currentThread().getStackTrace();
             for (StackTraceElement e : st) {
@@ -139,7 +173,11 @@ public final class LspatchTraceHider {
                     return true;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        } finally {
+            if (prev) RAW_STACK_FOR_TRUST.set(Boolean.TRUE);
+            else RAW_STACK_FOR_TRUST.remove();
+        }
         return false;
     }
 
@@ -321,5 +359,257 @@ public final class LspatchTraceHider {
             XposedEntry.log("[shield] trace hider hook AssetManager.list failed: " + t);
         }
         return count;
+    }
+
+    // ------------------------------------------------------------ 1.0.42 phase 2: in-memory trace hiding
+
+    private static int hookMemoryTraceHiding() {
+        int count = 0;
+        count += hookThrowableStackTrace();
+        count += hookThreadStackTrace();
+        count += hookAllStackTraces();
+        count += hookClassLoadingProbe();
+        count += hookResourceProbe();
+        count += hookClassLoaderToString();
+        return count;
+    }
+
+    private static int hookThrowableStackTrace() {
+        try {
+            for (Method m : Throwable.class.getDeclaredMethods()) {
+                if (!"getStackTrace".equals(m.getName())) continue;
+                if (m.getParameterTypes().length != 0) continue;
+                if (m.getReturnType() != StackTraceElement[].class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        Object res = param.getResult();
+                        if (!(res instanceof StackTraceElement[])) return;
+                        StackTraceElement[] filtered = filterForUntrusted((StackTraceElement[]) res, "Throwable.getStackTrace");
+                        if (filtered != res) param.setResult(filtered);
+                    }
+                });
+                return 1;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook Throwable.getStackTrace failed: " + t);
+        }
+        return 0;
+    }
+
+    private static int hookThreadStackTrace() {
+        int count = 0;
+        try {
+            for (Method m : Thread.class.getDeclaredMethods()) {
+                if (!"getStackTrace".equals(m.getName())) continue;
+                if (m.getParameterTypes().length != 0) continue;
+                if (m.getReturnType() != StackTraceElement[].class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (Boolean.TRUE.equals(RAW_STACK_FOR_TRUST.get())) return;
+                        Object res = param.getResult();
+                        if (!(res instanceof StackTraceElement[])) return;
+                        StackTraceElement[] filtered = filterForUntrusted((StackTraceElement[]) res, "Thread.getStackTrace");
+                        if (filtered != res) param.setResult(filtered);
+                    }
+                });
+                count++;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook Thread.getStackTrace failed: " + t);
+        }
+        return count;
+    }
+
+    private static int hookAllStackTraces() {
+        try {
+            for (Method m : Thread.class.getDeclaredMethods()) {
+                if (!"getAllStackTraces".equals(m.getName())) continue;
+                if (m.getParameterTypes().length != 0) continue;
+                if (!Map.class.isAssignableFrom(m.getReturnType())) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        Object res = param.getResult();
+                        if (!(res instanceof Map)) return;
+                        Map<Thread, StackTraceElement[]> src = (Map<Thread, StackTraceElement[]>) res;
+                        Map<Thread, StackTraceElement[]> out = null;
+                        boolean changed = false;
+                        for (Map.Entry<Thread, StackTraceElement[]> e : src.entrySet()) {
+                            StackTraceElement[] arr = e.getValue();
+                            StackTraceElement[] f = filterForUntrusted(arr, "Thread.getAllStackTraces");
+                            if (f != arr) {
+                                if (!changed) {
+                                    out = new HashMap<>(src);
+                                    changed = true;
+                                }
+                                out.put(e.getKey(), f);
+                            }
+                        }
+                        if (changed && out != null) param.setResult(out);
+                    }
+                });
+                return 1;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook Thread.getAllStackTraces failed: " + t);
+        }
+        return 0;
+    }
+
+    private static int hookClassLoadingProbe() {
+        int count = 0;
+        try {
+            for (Method m : ClassLoader.class.getDeclaredMethods()) {
+                if (!"loadClass".equals(m.getName())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length < 1 || pt.length > 2 || pt[0] != String.class) continue;
+                if (pt.length == 2 && pt[1] != boolean.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof String)) return;
+                        String cn = (String) param.args[0];
+                        if (!isSensitiveClassName(cn)) return;
+                        if (isTrustedCaller()) return;
+                        logMemoryBlocked("blocked ClassLoader.loadClass(" + cn + ")");
+                        param.setThrowable(new ClassNotFoundException(cn));
+                    }
+                });
+                count++;
+            }
+            for (Method m : Class.class.getDeclaredMethods()) {
+                if (!"forName".equals(m.getName())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length < 1 || pt[0] != String.class) continue;
+                if (pt.length != 1 && pt.length != 3) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof String)) return;
+                        String cn = (String) param.args[0];
+                        if (!isSensitiveClassName(cn)) return;
+                        if (isTrustedCaller()) return;
+                        logMemoryBlocked("blocked Class.forName(" + cn + ")");
+                        param.setThrowable(new ClassNotFoundException(cn));
+                    }
+                });
+                count++;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook class loading probe failed: " + t);
+        }
+        return count;
+    }
+
+    private static int hookResourceProbe() {
+        int count = 0;
+        try {
+            for (Method m : ClassLoader.class.getDeclaredMethods()) {
+                if (!"getResource".equals(m.getName()) && !"getResourceAsStream".equals(m.getName())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length != 1 || pt[0] != String.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof String)) return;
+                        String name = (String) param.args[0];
+                        if (!isSensitiveResource(name)) return;
+                        if (isTrustedCaller()) return;
+                        logMemoryBlocked("blocked ClassLoader resource(" + name + ")");
+                        param.setResult(null);
+                    }
+                });
+                count++;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook resource probe failed: " + t);
+        }
+        return count;
+    }
+
+    private static int hookClassLoaderToString() {
+        try {
+            for (Method m : ClassLoader.class.getDeclaredMethods()) {
+                if (!"toString".equals(m.getName())) continue;
+                if (m.getParameterTypes().length != 0) continue;
+                if (m.getReturnType() != String.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        Object res = param.getResult();
+                        if (!(res instanceof String)) return;
+                        String s = (String) res;
+                        String lower = s.toLowerCase(Locale.ROOT);
+                        if (!lower.contains("lspatch") && !lower.contains("lsposed")
+                                && !lower.contains("xposed") && !lower.contains("lsplant")
+                                && !lower.contains("matrix.vector") && !lower.contains("qqbypass")
+                                && !lower.contains("weishu")) return;
+                        String clean = s.replaceAll("(?i)lspatch", "dalvik")
+                                .replaceAll("(?i)lsposed", "dalvik")
+                                .replaceAll("(?i)xposed", "dalvik")
+                                .replaceAll("(?i)lsplant", "dalvik")
+                                .replaceAll("(?i)matrix\\.vector", "dalvik")
+                                .replaceAll("(?i)qqbypass", "dalvik")
+                                .replaceAll("(?i)weishu", "dalvik");
+                        param.setResult(clean);
+                        logMemoryBlocked("sanitized ClassLoader.toString");
+                    }
+                });
+                return 1;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook ClassLoader.toString failed: " + t);
+        }
+        return 0;
+    }
+
+    private static StackTraceElement[] filterForUntrusted(StackTraceElement[] arr, String where) {
+        if (arr == null || arr.length == 0) return arr;
+        int removed = 0;
+        for (StackTraceElement e : arr) {
+            if (e != null && isSensitiveClassName(e.getClassName())) removed++;
+        }
+        if (removed == 0) return arr;
+        StackTraceElement[] out = new StackTraceElement[arr.length - removed];
+        int i = 0;
+        for (StackTraceElement e : arr) {
+            if (e != null && isSensitiveClassName(e.getClassName())) continue;
+            out[i++] = e;
+        }
+        logMemoryBlocked(where + " removed=" + removed);
+        return out;
+    }
+
+    private static boolean isSensitiveClassName(String className) {
+        if (className == null) return false;
+        for (String p : FRAMEWORK_CLASS_PREFIXES) {
+            if (className.startsWith(p)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isSensitiveResource(String name) {
+        if (name == null) return false;
+        String s = name.replace('\\', '/');
+        while (s.startsWith("/")) s = s.substring(1);
+        String lower = s.toLowerCase(Locale.ROOT);
+        for (String p : SENSITIVE_RESOURCE_PREFIXES) {
+            if (lower.startsWith(p)) return true;
+            if (lower.startsWith(p.replace('/', '.'))) return true;
+        }
+        return false;
+    }
+
+    private static void logMemoryBlocked(String msg) {
+        int n = MEMORY_LOGS.incrementAndGet();
+        if (n <= 40) {
+            XposedEntry.log("[shield] hid memory " + msg + " #" + n);
+        }
     }
 }
