@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <ctype.h>
 #include <string>
+#include <execinfo.h>
 
 namespace hook_libc {
 
@@ -64,20 +65,32 @@ static const char* const kBlacklist[] = {
     "vector-manager", "vb2060.vector", "vb2060.pine",
     // OUR OWN injection footprint (never leak it in filtered proc files)
     "libnative-bypass", "libbytehook", "bytehook", "xalsace", "qq_hook",
-    // 1.0.33: LSPatch 1.2 embedded module footprint (module libs / apk names)
+    nullptr
+};
+
+// 1.0.34: module footprint tokens. These are only hidden from QQ's detection
+// libraries (single-lib hooks) and from sanitized /proc files. They must NOT
+// be applied by the global libc `access` hook: doing so in 1.0.33 made QFun /
+// QWish's own file checks fail with ENOENT (see [proc] hidden access logs).
+static const char* const kModuleBlacklist[] = {
     "qfun", "qwish", "epic_vm", "mqwish", "tee_bridge", "wxtablet",
     "hookvip", "autodaily", "dexkit",
     nullptr
 };
 
+static bool contains_any_token(const std::string& lower, const char* const* tokens) {
+    for (int i = 0; tokens[i]; i++) {
+        if (lower.find(tokens[i]) != std::string::npos) return true;
+    }
+    return false;
+}
+
 static bool line_has_blacklist(const char* line) {
     if (!line) return false;
     std::string lower(line);
     for (char& c : lower) c = (char)tolower((unsigned char)c);
-    for (int i = 0; kBlacklist[i]; i++) {
-        if (lower.find(kBlacklist[i]) != std::string::npos) return true;
-    }
-    return false;
+    return contains_any_token(lower, kBlacklist)
+        || contains_any_token(lower, kModuleBlacklist);
 }
 
 static bool ends_with(const std::string& s, const char* suffix) {
@@ -86,7 +99,9 @@ static bool ends_with(const std::string& s, const char* suffix) {
 }
 
 // Paths that must look non-existent to root/hook framework checks.
-static bool is_hidden_path(const char* path) {
+// with_modules=true also hides LSPatch module footprint (only pass true from
+// hooks that are restricted to QQ's detection libraries).
+static bool is_hidden_path(const char* path, bool with_modules) {
     if (!path || !path[0]) return false;
     std::string lower(path);
     for (char& c : lower) c = (char)tolower((unsigned char)c);
@@ -98,10 +113,14 @@ static bool is_hidden_path(const char* path) {
     if (lower.find("vector-manager") != std::string::npos) return true;
     if (ends_with(lower, "/su") || lower == "su") return true;
     if (ends_with(lower, "/ksu") || lower == "ksu") return true;
-    for (int i = 0; kBlacklist[i]; i++) {
-        if (lower.find(kBlacklist[i]) != std::string::npos) return true;
-    }
+    if (contains_any_token(lower, kBlacklist)) return true;
+    if (with_modules && contains_any_token(lower, kModuleBlacklist)) return true;
     return false;
+}
+
+static bool is_hidden_path(const char* path) {
+    // Backwards-compatible default: base framework tokens only.
+    return is_hidden_path(path, false);
 }
 
 enum ProcKind { PROC_NONE, PROC_MAPS, PROC_SMAPS, PROC_MOUNTINFO, PROC_MOUNTS, PROC_STATUS };
@@ -154,7 +173,17 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
                     || ((line[0] | 0x20) >= 'a' && (line[0] | 0x20) <= 'f'));
             if (header) {
                 skip_smaps_block = line_has_blacklist(line);
-                if (!skip_smaps_block) fputs(line, fake);
+                if (skip_smaps_block) {
+                    char clean[100];
+                    size_t cl = strlen(line);
+                    while (cl > 0 && (line[cl - 1] == '\n' || line[cl - 1] == '\r')) cl--;
+                    if (cl > sizeof(clean) - 1) cl = sizeof(clean) - 1;
+                    memcpy(clean, line, cl);
+                    clean[cl] = 0;
+                    diag_record("proc", "hid smaps: %.90s", clean);
+                } else {
+                    fputs(line, fake);
+                }
                 continue;
             }
             // Continuation lines belong to the previous mapping header.
@@ -167,7 +196,13 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
         if (!line_has_blacklist(line)) {
             fputs(line, fake);
         } else if (kind == PROC_MAPS || kind == PROC_MOUNTINFO || kind == PROC_MOUNTS) {
-            diag_record("proc", "filtered %s line (footprint)", path ? path : "?");
+            char clean[100];
+            size_t cl = strlen(line);
+            while (cl > 0 && (line[cl - 1] == '\n' || line[cl - 1] == '\r')) cl--;
+            if (cl > sizeof(clean) - 1) cl = sizeof(clean) - 1;
+            memcpy(clean, line, cl);
+            clean[cl] = 0;
+            diag_record("proc", "hid map: %.90s", clean);
         }
     }
 
@@ -192,7 +227,27 @@ static bool is_suspicious_needle(const void* needle, size_t len) {
     for (int i = 0; kBlacklist[i]; i++) {
         if (strstr(buf, kBlacklist[i])) return true;
     }
+    for (int i = 0; kModuleBlacklist[i]; i++) {
+        if (strstr(buf, kModuleBlacklist[i])) return true;
+    }
     return false;
+}
+
+// Best-effort caller library basename for diagnostics (skip our own layers).
+static const char* caller_lib_basename() {
+    void* frames[10];
+    int n = backtrace(frames, 10);
+    for (int i = 1; i < n; i++) {
+        Dl_info info;
+        if (dladdr(frames[i], &info) && info.dli_fname) {
+            const char* fn = info.dli_fname;
+            if (strstr(fn, "bytehook") || strstr(fn, "native-bypass")
+                || strstr(fn, "/libc.so") || strstr(fn, "libdl.so")) continue;
+            const char* slash = strrchr(fn, '/');
+            return slash ? slash + 1 : fn;
+        }
+    }
+    return "?";
 }
 
 // fopen 代理：重定向 maps/smaps/mountinfo/mounts/status
@@ -201,7 +256,7 @@ static FILE* fake_fopen(const char* path, const char* mode) {
 
     ProcKind kind = proc_kind(path);
     if (kind != PROC_NONE && !t_in_filter) {
-        diag_record("proc", "intercepted fopen: %s", path ? path : "?");
+        diag_record("proc", "fopen %s by %.40s", path ? path : "?", caller_lib_basename());
         LOGI("Intercepted fopen: %s", path);
         t_in_filter = true;
         FILE* fake = build_filtered_proc(path, kind);
@@ -223,7 +278,7 @@ static int fake_open(const char* pathname, int flags, ...) {
         va_end(ap);
     }
 
-    if (is_hidden_path(pathname)) {
+    if (is_hidden_path(pathname, true)) {
         diag_record("proc", "hidden open: %.120s", pathname ? pathname : "?");
         errno = ENOENT;
         return -1;
@@ -231,7 +286,7 @@ static int fake_open(const char* pathname, int flags, ...) {
 
     ProcKind kind = proc_kind(pathname);
     if (kind != PROC_NONE && !t_in_filter) {
-        diag_record("proc", "intercepted open: %s", pathname);
+        diag_record("proc", "open %s by %.40s", pathname ? pathname : "?", caller_lib_basename());
         t_in_filter = true;
         FILE* fake = build_filtered_proc(pathname, kind);
         t_in_filter = false;
@@ -259,7 +314,7 @@ static int fake_openat(int dirfd, const char* pathname, int flags, ...) {
         va_end(ap);
     }
 
-    if (is_hidden_path(pathname)) {
+    if (is_hidden_path(pathname, true)) {
         errno = ENOENT;
         return -1;
     }
@@ -311,7 +366,9 @@ static ssize_t fake_readlink(const char* path, char* buf, size_t bufsiz) {
 static int fake_access(const char* pathname, int mode) {
     BYTEHOOK_STACK_SCOPE();
 
-    if (is_hidden_path(pathname)) {
+    // Global hook: only hide framework paths. Module footprint tokens would
+    // break QFun/QWish's own file operations inside the QQ process.
+    if (is_hidden_path(pathname, false)) {
         diag_record("proc", "hidden access: %.120s", pathname ? pathname : "?");
         LOGD("Hidden path access: %s", pathname);
         errno = ENOENT;
@@ -322,7 +379,7 @@ static int fake_access(const char* pathname, int mode) {
 
 static int fake_stat(const char* pathname, struct stat* buf) {
     BYTEHOOK_STACK_SCOPE();
-    if (is_hidden_path(pathname)) {
+    if (is_hidden_path(pathname, true)) {
         diag_record("proc", "hidden stat: %.120s", pathname ? pathname : "?");
         errno = ENOENT;
         return -1;
@@ -332,7 +389,7 @@ static int fake_stat(const char* pathname, struct stat* buf) {
 
 static int fake_lstat(const char* pathname, struct stat* buf) {
     BYTEHOOK_STACK_SCOPE();
-    if (is_hidden_path(pathname)) {
+    if (is_hidden_path(pathname, true)) {
         diag_record("proc", "hidden lstat: %.120s", pathname ? pathname : "?");
         errno = ENOENT;
         return -1;
@@ -342,7 +399,7 @@ static int fake_lstat(const char* pathname, struct stat* buf) {
 
 static DIR* fake_opendir(const char* name) {
     BYTEHOOK_STACK_SCOPE();
-    if (is_hidden_path(name)) {
+    if (is_hidden_path(name, true)) {
         errno = ENOENT;
         return nullptr;
     }
@@ -363,6 +420,9 @@ static bool is_suspicious_dir_name(const char* name) {
     }
     for (int i = 0; kBlacklist[i]; i++) {
         if (strstr(lower, kBlacklist[i])) return true;
+    }
+    for (int i = 0; kModuleBlacklist[i]; i++) {
+        if (strstr(lower, kModuleBlacklist[i])) return true;
     }
     return false;
 }

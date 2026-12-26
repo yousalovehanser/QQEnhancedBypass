@@ -10,7 +10,10 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -52,6 +55,7 @@ public final class ModuleStatus {
     private static Context appContext;
     private static File logDir;
     private static File sessionFile;
+    private static File subFile;
     private static File prev1File;
     private static File prev2File;
     private static File lastKickFile;
@@ -93,7 +97,7 @@ public final class ModuleStatus {
     }
 
     private static void tryInitStorageLocked() {
-        if (storageReady || !mainProcess) return;
+        if (storageReady) return;
         if (appContext == null) appContext = resolveCurrentApplication();
         if (appContext == null) return;
         try {
@@ -104,6 +108,28 @@ public final class ModuleStatus {
             File dir = new File(base, "qeb_logs");
             if (!dir.exists() && !dir.mkdirs()) return;
             logDir = dir;
+            if (!mainProcess) {
+                // 1.0.34: subprocesses (:MSF etc.) run FEKit/QSec/sign hooks too;
+                // persist their logs separately so export from the main process
+                // can show them. Each sub process starts a fresh file per launch.
+                String p = processName == null ? "sub" : processName;
+                int idx = p.indexOf(':');
+                String tag = idx >= 0 ? p.substring(idx + 1) : p;
+                tag = tag.replaceAll("[^A-Za-z0-9_.-]", "_");
+                if (tag.isEmpty()) tag = "sub";
+                subFile = new File(dir, "sub_" + tag + ".log");
+                storageReady = true;
+                if (!sessionRotated) {
+                    sessionRotated = true;
+                    try { new FileOutputStream(subFile, false).close(); } catch (Throwable ignored) {}
+                    appendLineLocked(subFile,
+                            "===== QEB sub session " + FULL_TIME_FORMAT.format(new Date())
+                                    + " | v" + BuildConfig.VERSION_NAME + " | "
+                                    + processName + " =====", false);
+                }
+                flushPendingLocked();
+                return;
+            }
             sessionFile = new File(dir, "session.log");
             prev1File = new File(dir, "prev1.log");
             prev2File = new File(dir, "prev2.log");
@@ -152,10 +178,11 @@ public final class ModuleStatus {
     }
 
     private static void flushPendingLocked() {
-        if (sessionFile == null) return;
+        File target = mainProcess ? sessionFile : subFile;
+        if (target == null) return;
         while (!PENDING.isEmpty()) {
             String line = PENDING.removeFirst();
-            appendLineLocked(sessionFile, line, isKickRelated(line));
+            appendLineLocked(target, line, mainProcess && isKickRelated(line));
         }
     }
 
@@ -238,7 +265,25 @@ public final class ModuleStatus {
             if (storageReady) writeLastKickLocked(lastKickRecord);
         }
 
-        if (!mainProcess) return;
+        if (!mainProcess) {
+            // 1.0.34: persist subprocess (:MSF etc.) logs to sub_<proc>.log
+            if (!storageReady) tryInitStorageLocked();
+            if (storageReady && subFile != null) {
+                try {
+                    if (subFile.length() > 400 * 1024L) {
+                        File old = new File(subFile.getParentFile(), subFile.getName() + ".old");
+                        if (old.exists()) old.delete();
+                        //noinspection ResultOfMethodCallIgnored
+                        subFile.renameTo(old);
+                    }
+                } catch (Throwable ignored) {}
+                appendLineLocked(subFile, line, false);
+            } else {
+                PENDING.addLast(line);
+                while (PENDING.size() > MAX_PENDING) PENDING.removeFirst();
+            }
+            return;
+        }
         if (!storageReady) tryInitStorageLocked();
         if (storageReady && sessionFile != null) {
             appendLineLocked(sessionFile, line, important);
@@ -354,6 +399,26 @@ public final class ModuleStatus {
         }
         String s = lastKickRecord.trim();
         return s.length() > 260 ? s.substring(0, 260) + "..." : s;
+    }
+
+    private static String subProcessesTextLocked(int maxLinesPerFile) {
+        if (logDir == null) return "";
+        File[] files = logDir.listFiles();
+        if (files == null) return "";
+        List<File> subs = new ArrayList<>();
+        for (File f : files) {
+            if (f != null && f.isFile() && f.getName().startsWith("sub_")) subs.add(f);
+        }
+        if (subs.isEmpty()) return "";
+        Collections.sort(subs, (a, b) -> a.getName().compareTo(b.getName()));
+        StringBuilder sb = new StringBuilder();
+        for (File f : subs) {
+            String t = readTailLocked(f, maxLinesPerFile);
+            if (t.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append("【").append(f.getName()).append("】\n").append(t);
+        }
+        return sb.toString();
     }
 
     private static String previousSessionsTextLocked(int maxLines) {
@@ -516,6 +581,11 @@ public final class ModuleStatus {
         }
         sb.append("\n---- 历史会话日志（落盘保留）----\n");
         sb.append(previousSessionsTextLocked(MAX_PREV_LINES));
+        String subText = subProcessesTextLocked(260);
+        if (!subText.isEmpty()) {
+            sb.append("\n---- 子进程日志（:MSF 等，最多每文件 260 行）----\n");
+            sb.append(subText);
+        }
         return sb.toString();
     }
 }

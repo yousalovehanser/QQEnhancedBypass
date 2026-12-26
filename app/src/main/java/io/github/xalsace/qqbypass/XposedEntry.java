@@ -94,11 +94,22 @@ public class XposedEntry implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 log("LoginTraceHook error: " + t.getMessage());
             }
-            try {
-                FEKitTraceHook.hook(lpparam);
-            } catch (Throwable t) {
-                log("FEKitTraceHook error: " + t.getMessage());
-            }
+        }
+
+        // 1.0.34: FEKit / QSec / sign hooks must run in ALL processes too.
+        // The SSO signature path (msf.core.security.a -> QSec/QQSecuritySign)
+        // lives in the :MSF subprocess; main-only tracing missed it completely.
+        try {
+            FEKitTraceHook.hook(lpparam);
+        } catch (Throwable t) {
+            log("FEKitTraceHook error: " + t.getMessage());
+        }
+        // 1.0.34: neutralize FEKit hot-update (SoLoader) so QQ keeps using the
+        // APK's bundled libfekit.so that our native hooks actually cover.
+        try {
+            FEKitGuardHook.hook(lpparam);
+        } catch (Throwable t) {
+            log("FEKitGuardHook error: " + t.getMessage());
         }
 
         // === DexKit Dynamic Detection (Background Thread) ===

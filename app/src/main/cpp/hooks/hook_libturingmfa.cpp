@@ -3,6 +3,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include "../utils/log.h"
+#include "../utils/diag.h"
 #include "bytehook.h"
 
 // libturingmfa 关键函数的原始指针
@@ -63,6 +64,9 @@ void install_turingmfa_hooks() {
     );
     if (stub == nullptr) {
         LOGE("Failed to hook libturingmfa send");
+        diag_record("hook", "turingmfa send FAIL");
+    } else {
+        diag_record("hook", "turingmfa send ok");
     }
 
     // Hook sendto
@@ -76,6 +80,9 @@ void install_turingmfa_hooks() {
     );
     if (stub == nullptr) {
         LOGE("Failed to hook libturingmfa sendto");
+        diag_record("hook", "turingmfa sendto FAIL");
+    } else {
+        diag_record("hook", "turingmfa sendto ok");
     }
 
     LOGI("libturingmfa hooks installed");

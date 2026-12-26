@@ -65,8 +65,10 @@ void install_hooks() {
             (void*)fake_dl_iterate_phdr, nullptr, nullptr);
         if (stub == nullptr) {
             LOGW("dl_iterate_phdr hook not installed for %s", targets[i]);
+            diag_record("hook", "dl_iterate_phdr %s FAIL", targets[i]);
         } else {
             LOGI("dl_iterate_phdr hooked in %s", targets[i]);
+            diag_record("hook", "dl_iterate_phdr %s ok", targets[i]);
         }
     }
 }

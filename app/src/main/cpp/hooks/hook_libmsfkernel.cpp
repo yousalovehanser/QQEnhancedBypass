@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <string.h>
 #include "../utils/log.h"
+#include "../utils/diag.h"
 #include "bytehook.h"
 
 // MSFKernel 关键函数的原始指针
@@ -58,7 +59,9 @@ void install_msfkernel_hooks() {
 
     if (stub == nullptr) {
         LOGE("Failed to hook MSFKernel setQimei36 (symbol not found in libMSFKernel.so)");
+        diag_record("hook", "msfkernel setQimei36 FAIL");
     } else {
         LOGI("libMSFKernel setQimei36 hook installed (real CppProxy symbol)");
+        diag_record("hook", "msfkernel setQimei36 ok");
     }
 }

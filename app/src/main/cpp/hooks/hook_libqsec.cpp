@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <dlfcn.h>
 #include <string>
+#include <ctype.h>
 #include "../utils/log.h"
 #include "../utils/diag.h"
 #include "bytehook.h"
@@ -13,13 +14,25 @@ static int (*original_dladdr)(const void*, Dl_info*) = nullptr;
 /**
  * Hook dlopen - 防止 QSec 检测 ByteHook 等 hook 框架
  */
+static bool qsec_suspicious_name(const std::string& name) {
+    static const char* const kTok[] = {
+        "bytehook", "xposed", "lspatch", "lsplant", "vector", "pine", "fpa",
+        "substrate", "qfun", "qwish", "epic_vm", "mqwish", "tee_bridge",
+        "wxtablet", "hookvip", "xalsace", "autodaily", "dexkit", nullptr
+    };
+    std::string lower(name);
+    for (char& c : lower) c = (char)tolower((unsigned char)c);
+    for (int i = 0; kTok[i]; i++) {
+        if (lower.find(kTok[i]) != std::string::npos) return true;
+    }
+    return false;
+}
+
 static void* hooked_dlopen(const char* filename, int flag) {
     if (filename) {
         std::string name(filename);
         // 拦截对 hook 框架的检测
-        if (name.find("bytehook") != std::string::npos ||
-            name.find("xposed") != std::string::npos || name.find("lspatch") != std::string::npos || name.find("lsplant") != std::string::npos || name.find("vector") != std::string::npos || name.find("pine") != std::string::npos || name.find("fpa") != std::string::npos ||
-            name.find("substrate") != std::string::npos) {
+        if (qsec_suspicious_name(name)) {
             diag_record("qsec", "dlopen blocked: %.100s", filename);
             LOGI("QSec dlopen blocked: %s", filename);
             return nullptr;
@@ -35,8 +48,7 @@ static void* hooked_dlsym(void* handle, const char* symbol) {
     if (symbol) {
         std::string sym(symbol);
         // 拦截对 hook 相关符号的查询
-        if (sym.find("bytehook") != std::string::npos ||
-            sym.find("xposed") != std::string::npos || sym.find("lspatch") != std::string::npos || sym.find("lsplant") != std::string::npos || sym.find("vector") != std::string::npos || sym.find("pine") != std::string::npos || sym.find("fpa") != std::string::npos ||
+        if (qsec_suspicious_name(sym) ||
             sym.find("hook") != std::string::npos) {
             diag_record("qsec", "dlsym blocked: %.100s", symbol);
             LOGI("QSec dlsym blocked: %s", symbol);
@@ -54,9 +66,8 @@ static int hooked_dladdr(const void* addr, Dl_info* info) {
 
     if (ret != 0 && info && info->dli_fname) {
         std::string fname(info->dli_fname);
-        // 如果查到的是 hook 框架，伪装成系统库
-        if (fname.find("bytehook") != std::string::npos || fname.find("lspatch") != std::string::npos || fname.find("lsplant") != std::string::npos || fname.find("vector") != std::string::npos || fname.find("pine") != std::string::npos || fname.find("fpa") != std::string::npos ||
-            fname.find("xposed") != std::string::npos || fname.find("lspatch") != std::string::npos || fname.find("lsplant") != std::string::npos || fname.find("vector") != std::string::npos || fname.find("pine") != std::string::npos || fname.find("fpa") != std::string::npos) {
+        // 如果查到的是 hook 框架或内嵌模块，伪装成系统库
+        if (qsec_suspicious_name(fname)) {
             diag_record("qsec", "dladdr spoofed: %.100s", info->dli_fname);
             LOGI("QSec dladdr spoofed: %s -> libc.so", info->dli_fname);
             info->dli_fname = "/system/lib64/libc.so";
@@ -86,6 +97,9 @@ void install_qsec_hooks() {
     );
     if (stub == nullptr) {
         LOGE("Failed to hook libQSec dlopen");
+        diag_record("hook", "qsec dlopen FAIL");
+    } else {
+        diag_record("hook", "qsec dlopen ok");
     }
 
     // Hook dlsym
@@ -99,6 +113,9 @@ void install_qsec_hooks() {
     );
     if (stub == nullptr) {
         LOGE("Failed to hook libQSec dlsym");
+        diag_record("hook", "qsec dlsym FAIL");
+    } else {
+        diag_record("hook", "qsec dlsym ok");
     }
 
     // Hook dladdr
@@ -112,6 +129,9 @@ void install_qsec_hooks() {
     );
     if (stub == nullptr) {
         LOGE("Failed to hook libQSec dladdr");
+        diag_record("hook", "qsec dladdr FAIL");
+    } else {
+        diag_record("hook", "qsec dladdr ok");
     }
 
     LOGI("libQSec hooks installed");

@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <string>
 #include <bytehook.h>
+#include <link.h>
+#include <ctype.h>
+#include <dlfcn.h>
 #include "utils/log.h"
 #include "hooks/hook_libc.h"
 #include "hooks/hook_libfekit.h"
@@ -35,15 +38,45 @@
 static bool g_hooks_installed = false;
 static pthread_mutex_t g_init_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+// 1.0.34 diagnostics: record which detection / module libs are actually mapped
+// (e.g. downloaded libfekit.so path vs APK-bundled one, module so paths).
+static int diag_libs_cb(struct dl_phdr_info* info, size_t size, void* data) {
+    (void)size;
+    const char* tag = (const char*)data;
+    const char* n = info ? info->dlpi_name : nullptr;
+    if (!n || !n[0]) return 0;
+    static const char* const kTok[] = {
+        "fekit", "turing", "qsec", "msf", "lspatch", "dexkit", "bytehook",
+        "native-bypass", "qfun", "qwish", "epic", "mqwish", "wxtablet",
+        "hookvip", "xposed", "autodaily", nullptr
+    };
+    std::string lower(n);
+    for (char& c : lower) c = (char)tolower((unsigned char)c);
+    for (int i = 0; kTok[i]; i++) {
+        if (lower.find(kTok[i]) != std::string::npos) {
+            diag_record("lib", "%s %s", tag ? tag : "?", n);
+            break;
+        }
+    }
+    return 0;
+}
+
+static void diag_loaded_libs(const char* tag) {
+    dl_iterate_phdr(diag_libs_cb, (void*)tag);
+}
+
 /**
  * Install all hooks in a background thread
  */
 static void* install_hooks_thread(void* arg) {
     LOGI("=== Native Bypass Module Starting ===");
     LOGI("Process: %d", getpid());
+    diag_record("hook", "native init pid=%d", (int)getpid());
 
-    // Wait a bit for QQ libraries to load
-    sleep(2);
+    // 1.0.34: no 2s delay. ByteHook AUTOMATIC mode hooks libraries loaded later
+    // by name, so register hooks immediately before QQ loads libfekit.so etc.
+    // (1.0.33 log showed FEKit SoLoader loading libfekit at 10:35:44, before
+    // our hooks finished installing at 10:35:45.)
 
     pthread_mutex_lock(&g_init_mutex);
 
@@ -84,7 +117,9 @@ static void* install_hooks_thread(void* arg) {
     // 5. libMSF hooks (signature verification - experimental, disabled for stability)
     // hook_libmsf::install_hooks();
 
+    diag_loaded_libs("at-install");
     g_hooks_installed = true;
+    diag_record("hook", "native install done pid=%d", (int)getpid());
     LOGI("=== All Native Hooks Installed Successfully ===");
 
     pthread_mutex_unlock(&g_init_mutex);

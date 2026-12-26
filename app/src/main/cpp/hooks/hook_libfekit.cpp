@@ -29,8 +29,18 @@ static const char* const kSensitive[] = {
 
 static bool is_sensitive_token(const char* s) {
     if (!s || !s[0]) return false;
+    size_t sl = strlen(s);
     for (int i = 0; kSensitive[i]; i++) {
         if (strcasecmp(s, kSensitive[i]) == 0) return true;
+        // 1.0.34: also match full lib/package names containing a token
+        // (e.g. "libqfun_zygisk.so", "top.qwish.xposed"), but keep short
+        // 3-letter tokens exact-only to avoid false positives.
+        size_t tl = strlen(kSensitive[i]);
+        if (tl >= 4 && sl >= tl) {
+            for (size_t off = 0; off + tl <= sl; off++) {
+                if (strncasecmp(s + off, kSensitive[i], tl) == 0) return true;
+            }
+        }
     }
     return false;
 }
@@ -160,11 +170,13 @@ void install_hooks() {
         "libfekit.so", "libturingxq.so", "libturingmfa.so", "libMSFKernel.so", nullptr
     };
     for (int i = 0; targets[i]; i++) {
-        bytehook_hook_single(targets[i], nullptr, "strstr", (void*)fake_strstr, nullptr, nullptr);
-        bytehook_hook_single(targets[i], nullptr, "strcasestr", (void*)fake_strcasestr, nullptr, nullptr);
-        bytehook_hook_single(targets[i], nullptr, "strcmp", (void*)fake_strcmp, nullptr, nullptr);
-        bytehook_hook_single(targets[i], nullptr, "strcasecmp", (void*)fake_strcasecmp, nullptr, nullptr);
-        bytehook_hook_single(targets[i], nullptr, "strncasecmp", (void*)fake_strncasecmp, nullptr, nullptr);
+        int ok = 0, fail = 0;
+        if (bytehook_hook_single(targets[i], nullptr, "strstr", (void*)fake_strstr, nullptr, nullptr)) ok++; else fail++;
+        if (bytehook_hook_single(targets[i], nullptr, "strcasestr", (void*)fake_strcasestr, nullptr, nullptr)) ok++; else fail++;
+        if (bytehook_hook_single(targets[i], nullptr, "strcmp", (void*)fake_strcmp, nullptr, nullptr)) ok++; else fail++;
+        if (bytehook_hook_single(targets[i], nullptr, "strcasecmp", (void*)fake_strcasecmp, nullptr, nullptr)) ok++; else fail++;
+        if (bytehook_hook_single(targets[i], nullptr, "strncasecmp", (void*)fake_strncasecmp, nullptr, nullptr)) ok++; else fail++;
+        diag_record("hook", "fekit sym %s ok=%d fail=%d", targets[i], ok, fail);
     }
 
     LOGI("libfekit hooks installed");
