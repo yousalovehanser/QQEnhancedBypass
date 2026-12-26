@@ -894,7 +894,7 @@ public final class QQSettingEntry {
                 } catch (Throwable t) {
                     XposedEntry.logError("QQSettingEntry dialog failed", t);
                     try {
-                        Toast.makeText(context, ModuleStatus.buildStatusText(context),
+                        Toast.makeText(context, ModuleStatus.buildStatusHeaderText(context),
                                 Toast.LENGTH_LONG).show();
                     } catch (Throwable ignored) {}
                 }

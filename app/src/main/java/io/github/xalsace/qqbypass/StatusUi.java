@@ -288,14 +288,16 @@ public final class StatusUi {
 
     private void copyStatus() {
         try {
-            String text = ModuleStatus.buildStatusText(context);
+            // 1.0.38: copy the short status block only; full status + logs is
+            // written by "导出日志" (clipboard couldn't hold the whole log).
+            String text = ModuleStatus.buildStatusHeaderText(context);
             ClipboardManager cm = (ClipboardManager) context.getSystemService(
                     Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("QQEnhancedBypass status", text));
             }
-            Toast.makeText(context, "已复制完整状态与日志（" + ModuleStatus.getLogCount() + " 行）",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(context, "已复制模块状态（不含日志）；完整状态+日志请点「导出日志」",
+                    Toast.LENGTH_LONG).show();
         } catch (Throwable t) {
             XposedEntry.logError("QQSettingEntry copy status failed", t);
             Toast.makeText(context, "复制失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
@@ -566,7 +568,7 @@ public final class StatusUi {
         }
         String autoSummary = ProtectionShieldHook.getAutoHiddenModulesSummary();
         statusRow(root, "自动发现的内嵌模块（" + ProtectionShieldHook.getAutoHiddenModulesCount()
-                        + " 个，来自 assets/lspatch/modules）",
+                        + " 个，来自 LSPatch 内嵌/缓存目录）",
                 autoSummary == null || autoSummary.isEmpty()
                         ? "（未发现：可能不是 LSPatch 包或目录结构变化；仍使用内置清单）"
                         : autoSummary);
@@ -587,7 +589,7 @@ public final class StatusUi {
         box.setPadding(0, dp(8), 0, dp(2));
 
         TextView labelView = new TextView(context);
-        labelView.setText("自定义额外隐藏包（每行一个包名，可与模块扫描器复制结果一起粘贴）");
+        labelView.setText("自定义额外隐藏包（每行一个，或用英文逗号分隔；可与模块扫描器复制结果一起粘贴）");
         labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         labelView.setTextColor(Color.parseColor("#757575"));
         box.addView(labelView);
@@ -614,7 +616,7 @@ public final class StatusUi {
                     Toast.makeText(context, "保存隐藏包清单失败", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                int n = countPackageTokens(text);
+                int n = ProtectionShieldHook.countPackageTokens(text);
                 Toast.makeText(context, "已保存 " + n + " 个自定义隐藏包，强停并重启 QQ 后生效",
                         Toast.LENGTH_LONG).show();
             }
@@ -623,23 +625,14 @@ public final class StatusUi {
         TextView hint = new TextView(context);
         hint.setText("关闭「隐藏包」后不再隐藏模块包名与额外隐藏包，也不再拦截 PackageManager 包查询；"
                 + "上报阻断、readLine 流过滤、SystemProperties 覆盖、Settings.Global 调试开关、自毁防护等其余防护保持开启。"
-                + "内嵌进 QQ 的 LSPatch 模块会自动从 assets/lspatch/modules 识别并隐藏，无需手填；"
+                + "内嵌进 QQ 的 LSPatch 模块会自动从宿主 assets/lspatch、assets/vector 与 cache/lspatch 目录识别并隐藏，无需手填；"
                 + "未嵌入、单独安装的模块可用辅助 App「模块扫描器」点「扫描」→「复制全部包名」，再粘贴到上面的输入框并保存。"
+                + "输入框支持换行、英文逗号、分号、中文逗号「，」、顿号「、」分隔；# 开头的注释行会被忽略。"
                 + "继续兼容读取旧 wxtablet_conf.xml 的 extra_hidden_packages。所有改动均需强停并重启 QQ 生效。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
         root.addView(hint);
-    }
-
-    private static int countPackageTokens(String text) {
-        if (text == null) return 0;
-        int n = 0;
-        for (String token : text.split("[,;\\s]+")) {
-            String p = token.trim();
-            if (!p.isEmpty() && !p.startsWith("#")) n++;
-        }
-        return n;
     }
 
     private void selectHidePackages(boolean enabled) {

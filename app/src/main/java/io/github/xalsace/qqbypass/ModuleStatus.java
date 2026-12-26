@@ -372,47 +372,98 @@ public final class ModuleStatus {
         }
     }
 
-    private static String readSmallTextLocked(File file) {
-        if (file == null || !file.isFile()) return "";
-        BufferedReader reader = null;
+    /**
+     * 1.0.38: raw byte reader used for our own log files / saved state.
+     * BufferedReader.readLine is hooked by the stream shield (to hide hook
+     * markers from QQ); reading our own files through it turned lines such as
+     * "DexKit enabled..." into "#" in exported logs. This helper bypasses it.
+     */
+    private static String readRawText(File file, long maxBytes, boolean tail) {
+        if (file == null || !file.isFile() || maxBytes <= 0) return "";
+        FileInputStream in = null;
         try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(file), StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(line);
+            long len = file.length();
+            if (len <= 0) return "";
+            long toRead = Math.min(len, maxBytes);
+            long skip = len - toRead;
+            byte[] buf = new byte[(int) toRead];
+            in = new FileInputStream(file);
+            long skipped = 0;
+            while (skipped < skip) {
+                long sk = in.skip(skip - skipped);
+                if (sk <= 0) break;
+                skipped += sk;
             }
-            return sb.toString().trim();
+            int off = 0;
+            while (off < buf.length) {
+                int r = in.read(buf, off, buf.length - off);
+                if (r <= 0) break;
+                off += r;
+            }
+            String text = new String(buf, 0, off, StandardCharsets.UTF_8);
+            if (tail && skip > 0) {
+                int nl = text.indexOf('\n');
+                if (nl >= 0) text = text.substring(nl + 1);
+            }
+            return text;
         } catch (Throwable t) {
             return "";
         } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
             }
         }
     }
 
+    private static List<String> splitLines(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+        int start = 0;
+        int n = text.length();
+        for (int i = 0; i < n; i++) {
+            if (text.charAt(i) == '\n') {
+                int end = i;
+                if (end > start && text.charAt(end - 1) == '\r') end--;
+                out.add(text.substring(start, end));
+                start = i + 1;
+            }
+        }
+        if (start < n) {
+            int end = n;
+            if (end > start && text.charAt(end - 1) == '\r') end--;
+            out.add(text.substring(start, end));
+        }
+        return out;
+    }
+
+    private static String readSmallTextLocked(File file) {
+        String text = readRawText(file, 64 * 1024L, false);
+        if (text.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        for (String line : splitLines(text)) {
+            if (!first) sb.append('\n');
+            sb.append(line);
+            first = false;
+        }
+        return sb.toString().trim();
+    }
+
     private static void loadLastKickLocked() {
         if (lastKickFile == null || !lastKickFile.isFile()) return;
-        BufferedReader reader = null;
         try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(lastKickFile), StandardCharsets.UTF_8));
-            String line;
+            String raw = readRawText(lastKickFile, 64 * 1024L, false);
+            if (raw.isEmpty()) return;
             StringBuilder sb = new StringBuilder();
-            while ((line = reader.readLine()) != null) {
-                if (sb.length() > 0) sb.append('\n');
+            boolean first = true;
+            for (String line : splitLines(raw)) {
+                if (!first) sb.append('\n');
                 sb.append(line);
+                first = false;
             }
             String text = sb.toString().trim();
             if (!text.isEmpty() && isKickRelated(text)) lastKickRecord = text;
         } catch (Throwable ignored) {
-        } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
-            }
         }
     }
 
@@ -435,20 +486,14 @@ public final class ModuleStatus {
     private static String readTailLocked(File file, int maxLines) {
         if (file == null || !file.isFile() || maxLines <= 0) return "";
         ArrayDeque<String> tail = new ArrayDeque<>();
-        BufferedReader reader = null;
         try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(file), StandardCharsets.UTF_8));
-            String line;
-            while ((line = reader.readLine()) != null) {
+            // Tail read up to 4 MB raw bytes, bypassing the hooked readLine.
+            String raw = readRawText(file, 4L * 1024 * 1024, true);
+            for (String line : splitLines(raw)) {
                 tail.addLast(line);
                 while (tail.size() > maxLines) tail.removeFirst();
             }
         } catch (Throwable ignored) {
-        } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
-            }
         }
         StringBuilder sb = new StringBuilder();
         for (String line : tail) sb.append(line).append('\n');
@@ -466,23 +511,14 @@ public final class ModuleStatus {
     private static String readHeadTailLocked(File file, int headLines, int tailLines) {
         if (file == null || !file.isFile()) return "";
         List<String> all = new ArrayList<>();
-        BufferedReader reader = null;
         try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(file), StandardCharsets.UTF_8));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                all.add(line);
-                if (all.size() > 12000) {
-                    // Keep reading only the end if a subprocess log is huge.
-                    all.remove(0);
-                }
+            // 8 MB raw window (tail-aligned if larger); bypasses hooked readLine.
+            String raw = readRawText(file, 8L * 1024 * 1024, true);
+            all.addAll(splitLines(raw));
+            if (all.size() > 12000) {
+                all = new ArrayList<>(all.subList(all.size() - 12000, all.size()));
             }
         } catch (Throwable ignored) {
-        } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
-            }
         }
         if (all.isEmpty()) return "";
         if (all.size() <= headLines + tailLines + 2) {
@@ -598,7 +634,12 @@ public final class ModuleStatus {
         return entryDetail;
     }
 
-    public static synchronized String buildStatusText(Context context) {
+    /**
+     * 1.0.38: status block only (no log tail). Used by the "复制状态" button so
+     * the clipboard copy stays short enough to paste; the complete status +
+     * logs goes into the exported .txt file.
+     */
+    public static synchronized String buildStatusHeaderText(Context context) {
         attachContext(context);
         flushAllNoiseSummariesLocked();
 
@@ -683,6 +724,13 @@ public final class ModuleStatus {
             String sk = serverKick.length() > 260 ? serverKick.substring(0, 260) + "..." : serverKick;
             sb.append("上次服务端强制下线（:MSF）：").append(sk.replace('\n', ' ')).append('\n');
         }
+        return sb.toString();
+    }
+
+    /** Complete status header + current/previous/sub-process logs (for file export). */
+    public static synchronized String buildStatusText(Context context) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(buildStatusHeaderText(context));
         sb.append("\n---- 本次会话日志（落盘保留，最多 ")
                 .append(MAX_CURRENT_EXPORT_LINES).append(" 行）----\n");
         if (storageReady && sessionFile != null && sessionFile.isFile()) {

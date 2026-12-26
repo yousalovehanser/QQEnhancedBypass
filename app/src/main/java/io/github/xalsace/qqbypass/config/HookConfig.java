@@ -870,28 +870,38 @@ public class HookConfig {
         return writeFlag(f, enabled);
     }
 
-    /** Read the custom extra hidden package list (files/qeb_hidden_packages.txt). */
-    public static String readHiddenPackagesText(Context context) {
-        File f = contextFile(context, HIDDEN_PACKAGES_FILE);
-        if (f == null || !f.isFile() || f.length() > 256 * 1024L) return "";
-        BufferedReader reader = null;
+    /**
+     * 1.0.38: raw byte read helper. Never use BufferedReader.readLine here:
+     * our own stream shield hooks readLine and would replace module-name lines
+     * (containing qfun/qwish/xposed/...) with "#", corrupting the saved list.
+     */
+    private static String readTextRaw(File f, long maxBytes) {
+        if (f == null || !f.isFile()) return "";
+        FileInputStream in = null;
         try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(f), StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(line);
+            long len = f.length();
+            if (len <= 0 || len > maxBytes) return "";
+            byte[] buf = new byte[(int) len];
+            in = new FileInputStream(f);
+            int off = 0;
+            while (off < buf.length) {
+                int r = in.read(buf, off, buf.length - off);
+                if (r <= 0) break;
+                off += r;
             }
-            return sb.toString();
+            return new String(buf, 0, off, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             return "";
         } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
             }
         }
+    }
+
+    /** Read the custom extra hidden package list (files/qeb_hidden_packages.txt). */
+    public static String readHiddenPackagesText(Context context) {
+        return readTextRaw(contextFile(context, HIDDEN_PACKAGES_FILE), 256 * 1024L);
     }
 
     /** Write the custom extra hidden package list; effective after QQ force-stop + restart. */
@@ -925,26 +935,7 @@ public class HookConfig {
 
     /** Read hidden package list from host files dir at hook-install time. */
     public static String readHiddenPackagesFromHost(XC_LoadPackage.LoadPackageParam lpparam) {
-        File f = hostDirFile(lpparam, HIDDEN_PACKAGES_FILE);
-        if (f == null || !f.isFile() || f.length() > 256 * 1024L) return "";
-        BufferedReader reader = null;
-        try {
-            reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(f), StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(line);
-            }
-            return sb.toString();
-        } catch (Throwable t) {
-            return "";
-        } finally {
-            if (reader != null) {
-                try { reader.close(); } catch (Throwable ignored) {}
-            }
-        }
+        return readTextRaw(hostDirFile(lpparam, HIDDEN_PACKAGES_FILE), 256 * 1024L);
     }
 
     public static ClassLoader getClassLoader() {
