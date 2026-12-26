@@ -12,8 +12,10 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * 1.0.39: captures ONLY the content passed to the report call at the moment it
+ * 1.0.40: captures ONLY the content passed to the report call at the moment it
  * is reported (no return values, no surrounding logs).
+ * Each record is written as its own newline-terminated line (1.0.39 forgot
+ * the newline, which glued all records together and broke tail-on-export).
  *
  * Persisted to files/qeb_logs/env_reports.log with rolling:
  *   single record <= 16 KB, current file <= 2 MB, prev1/prev2 kept (~6 MB total).
@@ -231,7 +233,10 @@ public final class ReportCapture {
 
     private static void appendLine(String line) {
         try {
-            byte[] bytes = capLine(line);
+            byte[] body = capLine(line);
+            byte[] bytes = new byte[body.length + 1];
+            System.arraycopy(body, 0, bytes, 0, body.length);
+            bytes[body.length] = '\n';
             appendBytes(bytes);
         } catch (Throwable ignored) {}
     }
@@ -264,8 +269,29 @@ public final class ReportCapture {
                     try { out.write(bytes); } finally { out.close(); }
                     return;
                 }
+                // If an older (1.0.39) file ended without a newline, terminate
+                // its last concatenated record before appending the new one.
+                boolean needLeadingNewline = false;
+                long existing = cur.length();
+                if (existing > 0) {
+                    FileInputStream in = new FileInputStream(cur);
+                    try {
+                        long skip = existing - 1;
+                        long skipped = 0;
+                        while (skipped < skip) {
+                            long n = in.skip(skip - skipped);
+                            if (n <= 0) break;
+                            skipped += n;
+                        }
+                        int last = in.read();
+                        needLeadingNewline = last != '\n';
+                    } finally {
+                        in.close();
+                    }
+                }
                 FileOutputStream out = new FileOutputStream(cur, true);
                 try {
+                    if (needLeadingNewline) out.write('\n');
                     out.write(bytes);
                 } finally {
                     out.close();
@@ -337,9 +363,11 @@ public final class ReportCapture {
             if (off <= 0) return new byte[0];
             int start = 0;
             if (skip > 0) {
-                // drop partial first line after tail seek
+                // drop partial first line after tail seek; if the whole tail is
+                // one legacy line without newline, keep it instead of returning empty
                 while (start < off && buf[start] != '\n') start++;
                 if (start < off) start++;
+                else start = 0;
             }
             int lenOut = Math.min(off - start, maxBytes);
             if (lenOut <= 0) return new byte[0];
