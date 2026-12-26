@@ -33,6 +33,9 @@ public class HookConfig {
     private static final String FINGERPRINT_FILE = "qeb_fingerprint_spoof.txt";
     private static final String FINGERPRINT_VALUES_FILE = "qeb_fingerprint_values.txt";
     private static final String MODEL_SPOOF_FILE = "qeb_model_spoof.txt";
+    // 1.0.37: hidden module / hidden package switch + custom list
+    private static final String HIDE_PACKAGES_FILE = "qeb_hide_packages_enabled.txt";
+    private static final String HIDDEN_PACKAGES_FILE = "qeb_hidden_packages.txt";
 
     // Defaults copied from WeChatTablet's own-device (user 0) profile.
     public static final String DEFAULT_FINGERPRINT_GUID = "8d4e6f1a2b3c4d5e6f7a8b9c0d1e2f3a";
@@ -832,6 +835,116 @@ public class HookConfig {
     /** Persist model switch for the next QQ process start. */
     public static boolean saveModelSpoof(Context context, boolean enabled) {
         return writeFlag(contextFile(context, MODEL_SPOOF_FILE), enabled);
+    }
+
+    // ==================== 1.0.37: hidden module / hidden package ====================
+
+    /** Default ON: file missing or unreadable => hidden packages stay enabled. */
+    private static boolean readFlagDefaultTrue(File file) {
+        if (file == null || !file.exists()) return true;
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(file);
+            byte[] buf = new byte[16];
+            int n = in.read(buf);
+            if (n <= 0) return true;
+            String v = new String(buf, 0, n, "UTF-8").trim().toLowerCase();
+            return !("0".equals(v) || "false".equals(v) || "off".equals(v) || "disabled".equals(v));
+        } catch (Throwable t) {
+            return true;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Read persisted hidden-package switch (default ON) without changing this process. */
+    public static boolean readSavedHidePackages(Context context) {
+        return readFlagDefaultTrue(contextFile(context, HIDE_PACKAGES_FILE));
+    }
+
+    public static boolean saveHidePackages(Context context, boolean enabled) {
+        File f = contextFile(context, HIDE_PACKAGES_FILE);
+        if (f == null) return false;
+        return writeFlag(f, enabled);
+    }
+
+    /** Read the custom extra hidden package list (files/qeb_hidden_packages.txt). */
+    public static String readHiddenPackagesText(Context context) {
+        File f = contextFile(context, HIDDEN_PACKAGES_FILE);
+        if (f == null || !f.isFile() || f.length() > 256 * 1024L) return "";
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(f), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Write the custom extra hidden package list; effective after QQ force-stop + restart. */
+    public static boolean saveHiddenPackagesText(Context context, String text) {
+        File f = contextFile(context, HIDDEN_PACKAGES_FILE);
+        if (f == null) return false;
+        FileOutputStream out = null;
+        try {
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            out = new FileOutputStream(f, false);
+            out.write((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    /** Read hidden-package switch from a host file at hook-install time (default ON). */
+    public static boolean readHidePackagesFromHost(XC_LoadPackage.LoadPackageParam lpparam) {
+        return readFlagDefaultTrue(hostDirFile(lpparam, HIDE_PACKAGES_FILE));
+    }
+
+    /** Read hidden package list from host files dir at hook-install time. */
+    public static String readHiddenPackagesFromHost(XC_LoadPackage.LoadPackageParam lpparam) {
+        File f = hostDirFile(lpparam, HIDDEN_PACKAGES_FILE);
+        if (f == null || !f.isFile() || f.length() > 256 * 1024L) return "";
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(f), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     public static ClassLoader getClassLoader() {

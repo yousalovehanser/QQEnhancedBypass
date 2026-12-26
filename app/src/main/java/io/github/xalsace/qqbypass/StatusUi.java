@@ -41,6 +41,7 @@ import java.util.Locale;
 
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
+import io.github.xalsace.qqbypass.hooks.ProtectionShieldHook;
 import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
 
 /**
@@ -121,7 +122,7 @@ public final class StatusUi {
         String detail = ModuleStatus.getEntryDetail();
         statusRow(root, "设置入口", entry
                 + (detail == null || detail.isEmpty() ? "" : "（" + detail + "）"));
-        statusRow(root, "上次本地踢线记录", ModuleStatus.getLastKickSummary(context));
+        statusRow(root, "上次下线/踢线记录", ModuleStatus.getLastKickSummary(context));
 
         section(root, "策略模式");
         modeSection(root);
@@ -131,6 +132,9 @@ public final class StatusUi {
 
         section(root, "机型校准（独立开关）");
         modelSection(root);
+
+        section(root, "隐藏模块 / 隐藏包");
+        hiddenPackagesSection(root);
 
         section(root, "最近日志");
         root.addView(logView());
@@ -542,6 +546,112 @@ public final class StatusUi {
         hint.setTextColor(Color.parseColor("#757575"));
         hint.setPadding(0, dp(2), 0, dp(4));
         root.addView(hint);
+    }
+
+    /**
+     * 1.0.37: hidden module / hidden package master switch + custom extra list.
+     * The switch only affects package hiding (module/extra list + PackageManager
+     * query interception); report blocks, stream filter, property/settings
+     * shields stay enabled. Custom list is saved to host
+     * files/qeb_hidden_packages.txt (can be pasted from the companion scanner app).
+     */
+    private void hiddenPackagesSection(LinearLayout root) {
+        boolean active = ProtectionShieldHook.isHidePackagesActive();
+        boolean saved = HookConfig.readSavedHidePackages(context);
+        statusRow(root, "当前生效（重启 QQ 后按新开关）", active
+                ? "已开启：隐藏模块包名与额外隐藏包，并拦截 PackageManager 包查询"
+                : "已关闭：不隐藏模块包名/额外隐藏包，也不拦截 PackageManager 包查询\n（上报阻断、流过滤、属性/调试开关等其余防护保持开启）");
+        if (active != saved) {
+            statusRow(root, "待生效（重启 QQ 后）", saved ? "开启" : "关闭");
+        }
+        String autoSummary = ProtectionShieldHook.getAutoHiddenModulesSummary();
+        statusRow(root, "自动发现的内嵌模块（" + ProtectionShieldHook.getAutoHiddenModulesCount()
+                        + " 个，来自 assets/lspatch/modules）",
+                autoSummary == null || autoSummary.isEmpty()
+                        ? "（未发现：可能不是 LSPatch 包或目录结构变化；仍使用内置清单）"
+                        : autoSummary);
+
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(2));
+        row.addView(smallButton("开启隐藏包", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectHidePackages(true); }
+        }));
+        row.addView(smallButton("关闭隐藏包", new View.OnClickListener() {
+            @Override public void onClick(View v) { selectHidePackages(false); }
+        }));
+        root.addView(row);
+
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(8), 0, dp(2));
+
+        TextView labelView = new TextView(context);
+        labelView.setText("自定义额外隐藏包（每行一个包名，可与模块扫描器复制结果一起粘贴）");
+        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        labelView.setTextColor(Color.parseColor("#757575"));
+        box.addView(labelView);
+
+        final EditText extraInput = new EditText(context);
+        extraInput.setText(HookConfig.readHiddenPackagesText(context));
+        extraInput.setHint("例如：me.yxp.qfun\ntop.qwish.xposed");
+        extraInput.setSingleLine(false);
+        extraInput.setMinLines(4);
+        extraInput.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        extraInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        extraInput.setTypeface(Typeface.MONOSPACE);
+        extraInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        extraInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+        box.addView(extraInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(box);
+
+        root.addView(primaryButton("保存隐藏包清单", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String text = extraInput.getText().toString();
+                if (!HookConfig.saveHiddenPackagesText(context, text)) {
+                    Toast.makeText(context, "保存隐藏包清单失败", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                int n = countPackageTokens(text);
+                Toast.makeText(context, "已保存 " + n + " 个自定义隐藏包，强停并重启 QQ 后生效",
+                        Toast.LENGTH_LONG).show();
+            }
+        }));
+
+        TextView hint = new TextView(context);
+        hint.setText("关闭「隐藏包」后不再隐藏模块包名与额外隐藏包，也不再拦截 PackageManager 包查询；"
+                + "上报阻断、readLine 流过滤、SystemProperties 覆盖、Settings.Global 调试开关、自毁防护等其余防护保持开启。"
+                + "内嵌进 QQ 的 LSPatch 模块会自动从 assets/lspatch/modules 识别并隐藏，无需手填；"
+                + "未嵌入、单独安装的模块可用辅助 App「模块扫描器」点「扫描」→「复制全部包名」，再粘贴到上面的输入框并保存。"
+                + "继续兼容读取旧 wxtablet_conf.xml 的 extra_hidden_packages。所有改动均需强停并重启 QQ 生效。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(Color.parseColor("#757575"));
+        hint.setPadding(0, dp(2), 0, dp(4));
+        root.addView(hint);
+    }
+
+    private static int countPackageTokens(String text) {
+        if (text == null) return 0;
+        int n = 0;
+        for (String token : text.split("[,;\\s]+")) {
+            String p = token.trim();
+            if (!p.isEmpty() && !p.startsWith("#")) n++;
+        }
+        return n;
+    }
+
+    private void selectHidePackages(boolean enabled) {
+        if (!HookConfig.saveHidePackages(context, enabled)) {
+            Toast.makeText(context, "保存隐藏包开关失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(context, enabled
+                ? "已开启隐藏包，请强停并重启 QQ 生效"
+                : "已关闭隐藏包（仅关闭隐藏包相关的拦截，其余防护保持开启），请强停并重启 QQ 生效",
+                Toast.LENGTH_LONG).show();
+        reopen();
     }
 
     private EditText modelField(LinearLayout root, String label, String value, String hint) {

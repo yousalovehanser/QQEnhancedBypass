@@ -14,9 +14,12 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.Enumeration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -107,6 +110,16 @@ public final class ProtectionShieldHook {
     private static final Set<String> EXTRA_HIDDEN = ConcurrentHashMap.newKeySet();
     private static volatile boolean extraLoaded = false;
 
+    // 1.0.37: modules embedded into the LSPatch-patched host APK
+    // (assets/lspatch/modules/<package>.apk), auto-discovered from sourceDir.
+    private static final Set<String> AUTO_HIDDEN = ConcurrentHashMap.newKeySet();
+    private static final Pattern PKG_NAME_PATTERN =
+            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+");
+    // 1.0.37: master switch for "hide module / hidden packages" (default ON).
+    // When OFF, only package hiding is bypassed; report/stream/property/settings
+    // shields in this class keep working.
+    private static volatile boolean hidePackagesActive = true;
+
     private static final AtomicInteger HIDDEN_PKG_LOGS = new AtomicInteger();
     private static final AtomicInteger BLOCKED_REPORT_LOGS = new AtomicInteger();
     private static final AtomicInteger FILTERED_LINE_LOGS = new AtomicInteger();
@@ -145,13 +158,22 @@ public final class ProtectionShieldHook {
     private ProtectionShieldHook() {}
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
+        // 1.0.37: read the hidden-package switch before anything installs hooks.
+        hidePackagesActive = HookConfig.readHidePackagesFromHost(lpparam);
         extraLoaded = false;
         EXTRA_HIDDEN.clear();
+        AUTO_HIDDEN.clear();
         for (String pkg : DEFAULT_EXTRA) EXTRA_HIDDEN.add(pkg);
         loadExtraHiddenPackages(lpparam);
+        discoverLspatchEmbeddedModules(lpparam);
         XposedEntry.log("[shield] hidden packages: builtin=" + BUILTIN_HIDDEN.size()
                 + " extra=" + EXTRA_HIDDEN.size()
+                + " autoLspatch=" + AUTO_HIDDEN.size()
+                + " switch=" + (hidePackagesActive ? "ON" : "OFF")
                 + " (extra: " + summarize(EXTRA_HIDDEN) + ")");
+        if (!hidePackagesActive) {
+            XposedEntry.log("[shield] hidden-package switch OFF: module/extra package hiding + PackageManager query interception disabled; report/stream/property/settings shields stay ON");
+        }
 
         try {
             installReportShield(lpparam);
@@ -187,6 +209,65 @@ public final class ProtectionShieldHook {
             sb.append(s);
         }
         return sb.toString();
+    }
+
+    // ==================== 1.0.37: LSPatch embedded module discovery ====================
+
+    /**
+     * LSPatch local-mode repacks the host and embeds modules at
+     * assets/lspatch/modules/<module-package>.apk. Reading them from our own
+     * sourceDir gives the exact module list for this patched QQ build, so it
+     * follows every RePatch without code changes.
+     */
+    private static void discoverLspatchEmbeddedModules(XC_LoadPackage.LoadPackageParam lpparam) {
+        String apk = null;
+        try {
+            if (lpparam != null && lpparam.appInfo != null) apk = lpparam.appInfo.sourceDir;
+        } catch (Throwable ignored) {}
+        if (apk == null || apk.isEmpty()) {
+            XposedEntry.log("[shield] lspatch embedded module discovery skipped: sourceDir unavailable");
+            return;
+        }
+        ZipFile zf = null;
+        try {
+            zf = new ZipFile(apk);
+            Enumeration<? extends ZipEntry> entries = zf.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (name.startsWith("assets/lspatch/modules/") && name.endsWith(".apk")) {
+                    String pkg = name.substring("assets/lspatch/modules/".length(),
+                            name.length() - 4);
+                    if (pkg.indexOf('/') >= 0) continue;
+                    if (PKG_NAME_PATTERN.matcher(pkg).matches()) {
+                        AUTO_HIDDEN.add(pkg);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] lspatch embedded module discovery failed: " + t);
+        } finally {
+            if (zf != null) {
+                try { zf.close(); } catch (Throwable ignored) {}
+            }
+        }
+        if (AUTO_HIDDEN.isEmpty()) {
+            XposedEntry.log("[shield] lspatch embedded modules: none in assets/lspatch/modules (not an LSPatch package or layout changed); hardcoded/extra list still applies");
+        } else {
+            XposedEntry.log("[shield] lspatch embedded modules auto-hidden (" + AUTO_HIDDEN.size()
+                    + "): " + summarize(AUTO_HIDDEN));
+        }
+    }
+
+    public static boolean isHidePackagesActive() {
+        return hidePackagesActive;
+    }
+
+    public static int getAutoHiddenModulesCount() {
+        return AUTO_HIDDEN.size();
+    }
+
+    public static String getAutoHiddenModulesSummary() {
+        return summarize(AUTO_HIDDEN);
     }
 
     // ==================== Extra hidden packages ====================
@@ -269,11 +350,13 @@ public final class ProtectionShieldHook {
      * wxtablet extra list, root/hook managers, plus prefix matches.
      */
     public static boolean isHiddenPackage(String pkg) {
+        if (!hidePackagesActive) return false;
         if (pkg == null || pkg.isEmpty()) return false;
         if (!evaluatedOnce) evaluatedOnce = true;
         String name = pkg.trim();
         if (BUILTIN_HIDDEN.contains(name)) return true;
         if (EXTRA_HIDDEN.contains(name)) return true;
+        if (AUTO_HIDDEN.contains(name)) return true;
         String lower = name.toLowerCase(Locale.ROOT);
         for (String prefix : HIDDEN_PREFIXES) {
             if (lower.startsWith(prefix)) return true;

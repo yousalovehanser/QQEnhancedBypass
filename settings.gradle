@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "QQEnhancedBypass"
 include ':app'
+include ':scanner'
