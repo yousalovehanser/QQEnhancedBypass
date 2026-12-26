@@ -26,7 +26,7 @@ import io.github.xalsace.qqbypass.XposedEntry;
  *
  * 1.0.42 phase 2: additionally hide in-memory Xposed/LSPatch/JEB traces from QQ:
  *  - Throwable.getStackTrace() / Thread.getStackTrace() / Thread.getAllStackTraces()
- *  - ClassLoader.loadClass() / Class.forName() probes for framework classes
+ *  (1.0.42b: ClassLoader.loadClass()/Class.forName() interception disabled to avoid startup crashes)
  *  - ClassLoader.getResource()/getResourceAsStream() probes for framework resources
  *  - ClassLoader.toString() sanitization
  * Trusted callers (QEB / LSPatch / Xposed framework itself) are never filtered.
@@ -368,7 +368,6 @@ public final class LspatchTraceHider {
         count += hookThrowableStackTrace();
         count += hookThreadStackTrace();
         count += hookAllStackTraces();
-        count += hookClassLoadingProbe();
         count += hookResourceProbe();
         count += hookClassLoaderToString();
         return count;
