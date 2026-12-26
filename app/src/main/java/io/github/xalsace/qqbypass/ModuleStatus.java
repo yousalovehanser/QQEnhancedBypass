@@ -22,6 +22,7 @@ import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.hooks.ProtectionShieldHook;
 import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
+import io.github.xalsace.qqbypass.utils.ReportCapture;
 
 /**
  * In-memory module state used by the QQ settings status entry, plus a
@@ -745,6 +746,13 @@ public final class ModuleStatus {
         if (!subText.isEmpty()) {
             sb.append("\n---- 子进程日志（:MSF 等，每文件头 150 行 + 尾 600 行）----\n");
             sb.append(subText);
+        }
+        sb.append("\n---- 环境上报捕获（仅上报时刻内容，最近约 300KB）----\n");
+        try {
+            String envText = ReportCapture.buildExportTail();
+            sb.append(envText == null || envText.isEmpty() ? "（暂无上报内容捕获）\n" : envText);
+        } catch (Throwable t) {
+            sb.append("（读取失败：").append(t.getClass().getSimpleName()).append("）\n");
         }
         return sb.toString();
     }
