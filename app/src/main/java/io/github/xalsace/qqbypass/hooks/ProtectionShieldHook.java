@@ -143,7 +143,6 @@ public final class ProtectionShieldHook {
     private static final AtomicInteger FILTERED_LINE_LOGS = new AtomicInteger();
     private static final AtomicInteger PROPERTY_LOGS = new AtomicInteger();
     private static final AtomicInteger SETTINGS_LOGS = new AtomicInteger();
-    private static final AtomicInteger PASS_REPORT_LOGS = new AtomicInteger();
 
     private static final Pattern WXTABLET_EXTRA_PATTERN = Pattern.compile(
             "<string\\s+name=\"extra_hidden_packages\">(.*?)</string>",
@@ -579,31 +578,36 @@ public final class ProtectionShieldHook {
 
     private static void installReportShield(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!HookConfig.ENABLE_NETWORK_INTERCEPT) {
-            XposedEntry.log("[shield] network intercept off, skip QSec report pass-through");
+            XposedEntry.log("[shield] network intercept off, skip QSec report blocks");
             return;
         }
         ClassLoader cl = HookConfig.getClassLoader();
 
-        // 1.0.39 A/B test: pass through the local QSec report entries and only
-        // capture the content passed to them at report time (no return values).
+        // QSecChannelImpl.feEnvReport: front-end environment report.
+        // 1.0.41: restore local blocking; only record the arguments at report time.
         Class<?> qsecChannel = XposedHelpers.findClassIfExists(
                 "com.tencent.mobileqq.dt.api.impl.QSecChannelImpl", cl);
         if (qsecChannel != null) {
-            int n = hookPassAndCapture(qsecChannel, new String[]{"feEnvReport"}, "QSecChannelImpl");
-            XposedEntry.log("[shield] QSecChannelImpl.feEnvReport pass-through hooked=" + n);
+            int n = hookBlockAndCapture(qsecChannel, new String[]{"feEnvReport"}, "QSecChannelImpl");
+            XposedEntry.log("[shield] QSecChannelImpl.feEnvReport hooked=" + n);
         } else {
             XposedEntry.log("[shield] QSecChannelImpl not found");
         }
 
         // QSecRptControllerImpl: verified on QQ 9.3.50 dex — this class is a stub
-        // with 0 declared methods (only <clinit>). Kept un-hooked in pass-through mode.
+        // with 0 declared methods (only <clinit>; superclass com.tencent.qqprotect.common.c
+        // is empty too). So "hooked=0" is expected, not a missed hook; the live
+        // report paths in 9.3.50 are QSecChannelImpl.feEnvReport + QSec.doReport/reportLog.
         Class<?> qsecRpt = XposedHelpers.findClassIfExists(
                 "com.tencent.qqprotect.common.QSecRptControllerImpl", cl);
         if (qsecRpt != null) {
+            int n = hookBlockAndCapture(qsecRpt,
+                    new String[]{"sendMessage", "report", "send", "b", "a"}, "QSecRptControllerImpl");
             int declared = 0;
             try { declared = qsecRpt.getDeclaredMethods().length; } catch (Throwable ignored) {}
-            XposedEntry.log("[shield] QSecRptControllerImpl declared=" + declared
-                    + (declared == 0 ? " (stub class in 9.3.50, expected)" : " (not hooked in pass-through mode)"));
+            XposedEntry.log("[shield] QSecRptControllerImpl hooked=" + n
+                    + " declared=" + declared
+                    + (declared == 0 ? " (stub class in 9.3.50, expected)" : ""));
         } else {
             XposedEntry.log("[shield] QSecRptControllerImpl not found");
         }
@@ -612,18 +616,19 @@ public final class ProtectionShieldHook {
         Class<?> qsec = XposedHelpers.findClassIfExists(
                 "com.tencent.mobileqq.qsec.qsecurity.QSec", cl);
         if (qsec != null) {
-            int n = hookPassAndCapture(qsec, new String[]{"doReport", "reportLog"}, "QSec");
-            XposedEntry.log("[shield] QSec.doReport/reportLog pass-through hooked=" + n);
+            int n = hookBlockAndCapture(qsec, new String[]{"doReport", "reportLog"}, "QSec");
+            XposedEntry.log("[shield] QSec.doReport/reportLog hooked=" + n);
         } else {
             XposedEntry.log("[shield] QSec not found");
         }
     }
 
     /**
-     * 1.0.39: observe-only hook that lets the report call proceed normally,
-     * saving only the content of the call at report time into env_reports.log.
+     * 1.0.41: local block + local capture. The report call is dropped before it
+     * reaches QQ's report internals, but its arguments are still recorded into
+     * env_reports.log for later diagnosis (nothing is sent to the server).
      */
-    private static int hookPassAndCapture(Class<?> clazz, String[] names, final String tag) {
+    private static int hookBlockAndCapture(Class<?> clazz, String[] names, final String tag) {
         Set<String> nameSet = new HashSet<>(Arrays.asList(names));
         int hooked = 0;
         for (final Method m : clazz.getDeclaredMethods()) {
@@ -635,12 +640,15 @@ public final class ProtectionShieldHook {
                     protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                         try {
                             ReportCapture.recordArgs(tag, m.getName(), param.args);
-                            int n = PASS_REPORT_LOGS.incrementAndGet();
-                            if (n <= 30) {
-                                XposedEntry.log("[shield] pass report " + tag + "." + m.getName()
-                                        + "() #" + n + " args=" + describeArgs(param.args));
-                            }
                         } catch (Throwable ignored) {}
+                        Object def = defaultResult(m.getReturnType());
+                        if (def == NO_RESULT) return;
+                        param.setResult(def);
+                        int n = BLOCKED_REPORT_LOGS.incrementAndGet();
+                        if (n <= 60) {
+                            XposedEntry.log("[shield] drop report " + tag + "." + m.getName()
+                                    + "() #" + n + " (content captured) args=" + describeArgs(param.args));
+                        }
                     }
                 });
                 hooked++;
@@ -649,6 +657,22 @@ public final class ProtectionShieldHook {
             }
         }
         return hooked;
+    }
+
+    private static final Object NO_RESULT = new Object();
+
+    private static Object defaultResult(Class<?> rt) {
+        if (rt == void.class) return null;
+        if (rt == boolean.class) return false;
+        if (rt == int.class) return 0;
+        if (rt == long.class) return 0L;
+        if (rt == short.class) return (short) 0;
+        if (rt == byte.class) return (byte) 0;
+        if (rt == float.class) return 0f;
+        if (rt == double.class) return 0d;
+        if (rt == char.class) return (char) 0;
+        // Object return: null is what old QQSecurityShield returned (login still worked).
+        return null;
     }
 
     private static String describeArgs(Object[] args) {

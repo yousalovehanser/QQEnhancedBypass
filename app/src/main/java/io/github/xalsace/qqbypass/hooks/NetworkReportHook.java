@@ -12,9 +12,6 @@ import org.luckypray.dexkit.result.MethodData;
 
 import java.lang.reflect.Member;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.xalsace.qqbypass.XposedEntry;
 import io.github.xalsace.qqbypass.config.HookConfig;
@@ -33,36 +30,38 @@ import io.github.xalsace.qqbypass.utils.ReportCapture;
  */
 public class NetworkReportHook {
 
-    // 1.0.39 A/B test: only pure log upload channels stay blocked.
+    // 1.0.41: restore local blocking for environment/device reports.
+    // Only pure telemetry/report commands are listed here; login-critical
+    // commands (wtlogin.*, turing, DeviceTokenV3) remain intentionally NOT blocked -
+    // blocking them breaks the QQ login/registration handshake.
     private static final String[] BLOCK_COMMANDS = {
-        "trpc.ilive_cdn.report",
-        "clilogsvc.uploadreq",
-        "qqlog_server.portal"
-    };
-
-    // 1.0.39 A/B test: environment/device report commands are passed through
-    // (not blocked); only the content sent at report time is captured locally.
-    private static final String[] PASS_COMMANDS = {
         "trpc.o3.report",
         "trpc.o3.mobile_security",
         "trpc.gc_indust.device_report",
-        "OidbSvc.0xd79",              // Device report
-        "OidbSvcTrpcTcp.0x9c00_0",   // QSec_Channel report pipeline
+        "trpc.ilive_cdn.report",
+        "OidbSvc.0xd79",  // Device report
+        // QSec_Channel report pipeline added in newer QQ (Issue #2).
+        // Return an empty success reply so HighReliabilityReporter does not
+        // keep retrying / caching the payload on disk.
+        "OidbSvcTrpcTcp.0x9c00_0",
         "OidbSvcTrpcTcp.0x9c01_0",
         "OidbSvcTrpcTcp.0x9c02_0",
         "OidbSvcTrpcTcp.0x9c0c_0",
         "OidbSvcTrpcTcp.0x9cdf_1",
+        // 1.0.35: absorbed from old WeChatTablet QQSecurityShield. These are
+        // pure log/qimei-upload report channels (not login handshake commands;
+        // turing/qsec/wtlogin.* remain intentionally unblocked).
+        "clilogsvc.uploadreq",
         "ssoqimeicheckreport",
-        "qimeireport"
+        "qimeireport",
+        "qqlog_server.portal"
     };
-
-    private static final Set<String> PASS_NOTED = ConcurrentHashMap.newKeySet();
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!HookConfig.ENABLE_NETWORK_INTERCEPT) return;
 
-        XposedEntry.log("Initializing Network Report Hook (env report pass-through: "
-                + PASS_COMMANDS.length + " cmds, log-only blocked: " + BLOCK_COMMANDS.length + ")");
+        XposedEntry.log("Initializing Network Report Hook (blocked report commands="
+                + BLOCK_COMMANDS.length + ", args captured locally)");
 
         // Hook 1: ChannelProxyExt.sendMessage (primary intercept point)
         hookChannelProxyExt(lpparam);
@@ -89,13 +88,9 @@ public class NetworkReportHook {
                         if (param.args.length < 1 || !(param.args[0] instanceof String)) return;
 
                         String command = (String) param.args[0];
-                        if (shouldPass(command)) {
-                            notePass(command);
+                        if (shouldBlock(command)) {
                             ReportCapture.recordCommand("NetworkReportHook",
                                     "ChannelProxyExt." + methodName, command, param.args);
-                            return;
-                        }
-                        if (shouldBlock(command)) {
                             // Only override the return value if type-safe. setResult(null)
                             // crashes (uncatchable ClassCastException in proceed()) when the
                             // method returns a primitive.
@@ -140,14 +135,9 @@ public class NetworkReportHook {
                     Object cmdObj = XposedHelpers.callMethod(toServiceMsg, "getServiceCmd");
                     String command = cmdObj == null ? null : cmdObj.toString();
 
-                    if (shouldPass(command)) {
-                        notePass(command);
+                    if (shouldBlock(command)) {
                         ReportCapture.recordCommand("NetworkReportHook",
                                 "MsfCore.sendSsoMsg", command, param.args);
-                        return;
-                    }
-
-                    if (shouldBlock(command)) {
                         // Type-safe block: only override the return value if the hooked
                         // method actually returns int/long/void. Setting a wrong-typed
                         // result triggers an uncatchable ClassCastException in Xposed's
@@ -272,24 +262,5 @@ public class NetworkReportHook {
             }
         }
         return false;
-    }
-
-    private static boolean shouldPass(String command) {
-        if (command == null) return false;
-        String lower = command.toLowerCase(Locale.ROOT);
-        for (String passCmd : PASS_COMMANDS) {
-            if (lower.contains(passCmd.toLowerCase(Locale.ROOT))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void notePass(String command) {
-        try {
-            if (PASS_NOTED.add(command)) {
-                XposedEntry.log("[report] pass env command (content captured): " + command);
-            }
-        } catch (Throwable ignored) {}
     }
 }
