@@ -65,7 +65,15 @@ public class NetworkReportHook {
         // login, heartbeat or sync commands.
         "LightAppSvc.mini_app_report_transfer",
         "App_reportRDM",
-        "trpc.qqlog"
+        "trpc.qqlog",
+        // 1.0.54: remaining report channels observed in the 1.0.53 logs.
+        // :mini sent LightAppSvc.mini_app_apireport.DcReport (~0.9KB each)
+        // after mini-program launch; main also sent QQVASsoReport.UserActionReport,
+        // RedTouchSvc.ClientReport and trpc.down.report.Report.DcReport.
+        "LightAppSvc.mini_app_apireport",
+        "QQVASsoReport",
+        "RedTouchSvc.ClientReport",
+        "trpc.down.report"
     };
 
     /** High-volume telemetry: keep the block decision in the SSO ring only. */
@@ -73,7 +81,11 @@ public class NetworkReportHook {
         if (command == null) return false;
         String l = command.toLowerCase(Locale.ROOT);
         return l.contains("app_reportrdm")
-                || l.contains("lightappsvc.mini_app_report_transfer");
+                || l.contains("lightappsvc.mini_app_report")
+                || l.contains("lightappsvc.mini_app_apireport")
+                || l.contains("qqvassoreport")
+                || l.contains("redtouchsvc.clientreport")
+                || l.contains("trpc.down.report");
     }
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
