@@ -136,9 +136,6 @@ public final class StatusUi {
         section(root, "隐藏模块 / 隐藏包");
         hiddenPackagesSection(root);
 
-        section(root, "最近日志");
-        root.addView(logView());
-
         addActionPair(root,
                 "复制状态", new View.OnClickListener() {
                     @Override public void onClick(View v) { copyStatus(); }
@@ -173,6 +170,9 @@ public final class StatusUi {
         note.setPadding(0, dp(18), 0, 0);
         note.setLineSpacing(dp(3), 1f);
         root.addView(note);
+
+        section(root, "最近日志");
+        root.addView(logView());
 
         return scroll;
     }
