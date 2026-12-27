@@ -225,8 +225,28 @@ public final class ModuleStatus {
         if (msg.startsWith("Blocked Runtime.exec: ")) return "Blocked Runtime.exec";
         // 1.0.43: native NDIAG /proc/smaps lines were flooding the 800-line
         // session export; keep one per interval plus suppressed count.
-        if (msg.startsWith("[NDIAG]")) return "NDIAG";
+        // 1.0.46: deep patch / hook install diagnostics must never be suppressed;
+        // other native categories get independent buckets so /proc noise cannot
+        // hide turing/qsec/fekit/dl events.
+        if (msg.startsWith("[NDIAG]")) {
+            String cat = ndiagCategory(msg);
+            if ("deep".equals(cat) || "hook".equals(cat)) return null;
+            return cat.isEmpty() ? "NDIAG" : "NDIAG [" + cat + "]";
+        }
         return null;
+    }
+
+    private static String ndiagCategory(String msg) {
+        String rest = msg.substring(7).trim(); // after "[NDIAG]"
+        if (rest.startsWith("x")) {
+            int sp = rest.indexOf(' ');
+            if (sp > 0) rest = rest.substring(sp + 1).trim();
+        }
+        if (rest.startsWith("[")) {
+            int end = rest.indexOf(']');
+            if (end > 1) return rest.substring(1, end);
+        }
+        return "";
     }
 
     private static void flushAllNoiseSummariesLocked() {
