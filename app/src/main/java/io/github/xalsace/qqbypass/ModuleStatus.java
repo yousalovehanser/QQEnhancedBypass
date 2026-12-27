@@ -90,6 +90,10 @@ public final class ModuleStatus {
         tryInitStorageLocked();
     }
 
+    public static File getLogDir() {
+        return logDir;
+    }
+
     private static Context resolveCurrentApplication() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
@@ -112,6 +116,8 @@ public final class ModuleStatus {
             File dir = new File(base, "qeb_logs");
             if (!dir.exists() && !dir.mkdirs()) return;
             logDir = dir;
+            try { KickCapture.attachLogDir(dir); } catch (Throwable ignored) {}
+            try { ReportCapture.attachLogDir(dir); } catch (Throwable ignored) {}
             // 1.0.36: :MSF subprocess persists the server force-offline signal here
             // so the main-process status export can show it even when the main
             // process never reaches a local KICK_TO_LOGIN intent.

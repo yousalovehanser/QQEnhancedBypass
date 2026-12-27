@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import io.github.xalsace.qqbypass.ModuleStatus;
 import io.github.xalsace.qqbypass.config.HookConfig;
 
 /**
@@ -104,9 +105,33 @@ public final class KickCapture {
         return null;
     }
 
+    /** Share the host app's qeb_logs directory once Application is attached. */
+    public static void attachLogDir(File dir) {
+        if (dir == null) return;
+        try {
+            if (!dir.exists()) dir.mkdirs();
+            logDir = dir;
+            File pd = new File(dir, PACKET_DIR_NAME);
+            if (!pd.exists()) pd.mkdirs();
+            packetDir = pd;
+            persistRingIfSubprocess();
+        } catch (Throwable ignored) {}
+    }
+
     private static File resolveLogDir() {
         File d = logDir;
         if (d != null) return d;
+        try {
+            d = ModuleStatus.getLogDir();
+            if (d != null) {
+                if (!d.exists()) d.mkdirs();
+                logDir = d;
+                File pd = new File(d, PACKET_DIR_NAME);
+                if (!pd.exists()) pd.mkdirs();
+                packetDir = pd;
+                return d;
+            }
+        } catch (Throwable ignored) {}
         try {
             Context ctx = resolveCurrentApplication();
             if (ctx != null && ctx.getFilesDir() != null) {
@@ -200,7 +225,9 @@ public final class KickCapture {
             boolean auth = lc.contains("login") || lc.contains("auth")
                     || lc.contains("ticket") || lc.contains("account")
                     || lc.contains("token") || lc.contains("kick")
-                    || lc.contains("offline");
+                    || lc.contains("offline") || lc.contains("wtlogin")
+                    || lc.contains("session") || lc.contains("verify")
+                    || lc.contains("refresh");
             if (!error && !auth) return;
             StringBuilder sb = new StringBuilder();
             sb.append('[').append(hms()).append("][").append(processTag).append("] ")
@@ -247,6 +274,7 @@ public final class KickCapture {
             if (dir == null) return;
             StringBuilder sb = new StringBuilder();
             synchronized (SSO_RING) {
+                if (SSO_RING.isEmpty()) return;
                 for (String line : SSO_RING) sb.append(line).append('\n');
             }
             File out = new File(dir, "sso_ring_" + processTag + ".txt");

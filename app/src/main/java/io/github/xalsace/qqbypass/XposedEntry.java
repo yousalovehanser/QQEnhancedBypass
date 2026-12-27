@@ -1,13 +1,19 @@
 package io.github.xalsace.qqbypass;
 
+import android.content.Context;
 import android.util.Log;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.hooks.*;
+import io.github.xalsace.qqbypass.utils.KickCapture;
+import io.github.xalsace.qqbypass.utils.ReportCapture;
 
 /**
  * QQ Enhanced Bypass - Comprehensive Detection Bypass Module
@@ -38,6 +44,15 @@ public class XposedEntry implements IXposedHookLoadPackage {
 
         // Initialize configuration (including persisted strategy mode)
         HookConfig.init(lpparam);
+
+        // 1.0.52: initialize capture helpers before any hook logs/captures, and
+        // attach the real Application context in every process so subprocess
+        // rings / report captures share the same qeb_logs directory.
+        String earlyDataDir = lpparam.appInfo != null ? lpparam.appInfo.dataDir : null;
+        try { KickCapture.init(earlyDataDir, lpparam.processName); } catch (Throwable ignored) {}
+        try { ReportCapture.init(earlyDataDir, lpparam.processName); } catch (Throwable ignored) {}
+        installContextAttachHook(lpparam);
+
         log("Hook mode: " + HookConfig.getActiveModeLabel()
                 + " [" + HookConfig.getActiveMode() + "]"
                 + " (dynamic=" + HookConfig.isDynamicEnabled()
@@ -254,4 +269,34 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 + (t != null ? ": " + t.getMessage() : ""));
         Log.e(TAG, message, t);
     }
+    private static void installContextAttachHook(final XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,
+                    "attach", Context.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.args != null && param.args.length > 0
+                                    && param.args[0] instanceof Context) {
+                                ModuleStatus.attachContext((Context) param.args[0]);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            log("Application.attach hook skipped: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(XposedHelpers.findClass(
+                    "android.app.Instrumentation", lpparam.classLoader),
+                    "callApplicationOnCreate", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args != null && param.args.length > 0
+                                    && param.args[0] instanceof Context) {
+                                ModuleStatus.attachContext((Context) param.args[0]);
+                            }
+                        }
+                    });
+        } catch (Throwable ignored) {}
+    }
+
 }

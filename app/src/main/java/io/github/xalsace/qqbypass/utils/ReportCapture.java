@@ -3,6 +3,8 @@ package io.github.xalsace.qqbypass.utils;
 import android.content.Context;
 
 import java.io.File;
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
@@ -10,6 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+
+import io.github.xalsace.qqbypass.ModuleStatus;
 
 /**
  * 1.0.40: captures ONLY the content passed to the report call at the moment it
@@ -34,6 +38,9 @@ public final class ReportCapture {
     private static final String PREV2_NAME = "env_reports.prev2.log";
 
     private static final Object LOCK = new Object();
+    private static final ArrayDeque<byte[]> PENDING = new ArrayDeque<>();
+    private static final int MAX_PENDING = 100;
+    private static final AtomicInteger SIGN_POINT_DROPPED = new AtomicInteger();
     private static volatile File logDir;
     private static volatile String processTag = "main";
     private static final SimpleDateFormat TIME_FORMAT =
@@ -67,6 +74,20 @@ public final class ReportCapture {
         } catch (Throwable ignored) {}
     }
 
+    /** Share the host app's qeb_logs directory once Application is attached. */
+    public static void attachLogDir(File dir) {
+        if (dir == null) return;
+        synchronized (LOCK) {
+            try {
+                if (!dir.exists()) dir.mkdirs();
+                logDir = dir;
+                while (!PENDING.isEmpty()) {
+                    appendBytesLocked(PENDING.removeFirst());
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static Context resolveCurrentApplication() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
@@ -80,6 +101,12 @@ public final class ReportCapture {
     /** Capture a report call's arguments only. */
     public static void recordArgs(String source, String method, Object[] args) {
         try {
+            if ("QSec".equals(source) && "reportLog".equals(method)
+                    && args != null && args.length > 0
+                    && args[0] instanceof String && "sign_point".equals(args[0])) {
+                SIGN_POINT_DROPPED.incrementAndGet();
+                return;
+            }
             StringBuilder sb = new StringBuilder();
             sb.append('[').append(now()).append("][").append(processTag).append("] ")
                     .append(source).append('.').append(method).append(" args=");
@@ -257,7 +284,24 @@ public final class ReportCapture {
         synchronized (LOCK) {
             try {
                 File dir = logDir;
-                if (dir == null) return;
+                if (dir == null) {
+                    dir = ModuleStatus.getLogDir();
+                    if (dir != null) logDir = dir;
+                }
+                if (dir == null) {
+                    if (PENDING.size() >= MAX_PENDING) PENDING.removeFirst();
+                    PENDING.addLast(bytes);
+                    return;
+                }
+                appendBytesLocked(bytes);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void appendBytesLocked(byte[] bytes) {
+        try {
+            File dir = logDir;
+            if (dir == null) return;
                 if (!dir.exists()) dir.mkdirs();
                 File cur = new File(dir, FILE_NAME);
                 if (cur.length() + bytes.length > MAX_FILE_BYTES) {
@@ -297,7 +341,6 @@ public final class ReportCapture {
                     out.close();
                 }
             } catch (Throwable ignored) {}
-        }
     }
 
     private static void rotate(File dir, File cur) {
@@ -330,9 +373,23 @@ public final class ReportCapture {
             byte[] curTail = readTail(cur, MAX_EXPORT_BYTES);
             int remain = MAX_EXPORT_BYTES - curTail.length;
             byte[] prevTail = remain > 1024 ? readTail(prev1, remain) : new byte[0];
+            StringBuilder all = new StringBuilder();
+            if (prevTail.length > 0) all.append(new String(prevTail, StandardCharsets.UTF_8));
+            if (curTail.length > 0) all.append(new String(curTail, StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
-            if (prevTail.length > 0) sb.append(new String(prevTail, StandardCharsets.UTF_8));
-            if (curTail.length > 0) sb.append(new String(curTail, StandardCharsets.UTF_8));
+            int skipped = 0;
+            for (String line : all.toString().split("\n")) {
+                if (line.contains("QSec.reportLog args=[#0 java.lang.String: \"sign_point\"")) {
+                    skipped++;
+                    continue;
+                }
+                sb.append(line).append('\n');
+            }
+            if (skipped > 0 || SIGN_POINT_DROPPED.get() > 0) {
+                sb.append("（已省略 QSec.reportLog sign_point 重复记录 ")
+                        .append(skipped).append(" 条；本次运行又忽略 ")
+                        .append(SIGN_POINT_DROPPED.get()).append(" 条）\n");
+            }
             return sb.toString();
         } catch (Throwable ignored) {
             return "";

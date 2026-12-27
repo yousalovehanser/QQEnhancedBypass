@@ -70,6 +70,9 @@ public class NetworkReportHook {
         // Hook 2: MsfCore.sendSsoMsg (secondary intercept point)
         hookMsfCore(lpparam);
 
+        // Hook 2b: app-side MsfServiceSdk.sendMsg/sendSsoMsg (all processes)
+        hookMsfServiceSdk(lpparam);
+
         // Hook 3: TuringFD risk detection
         hookTuringFD(lpparam);
 
@@ -125,6 +128,70 @@ public class NetworkReportHook {
                     }
                 });
         }
+    }
+
+    /**
+     * 1.0.52: app-side SSO sends in subprocesses (:mini/:wxa_container/:tool)
+     * go through MsfServiceSdk.sendMsg/ToServiceMsg. Record every send in the
+     * ring and block report commands here too, so a subprocess cannot emit a
+     * report just because MsfCore lives in :MSF.
+     */
+    private static void hookMsfServiceSdk(XC_LoadPackage.LoadPackageParam lpparam) {
+        final String clsName = "com.tencent.mobileqq.msf.sdk.MsfServiceSdk";
+        Class<?> clazz = XposedHelpers.findClassIfExists(clsName, lpparam.classLoader);
+        if (clazz == null) return;
+        int hooked = 0;
+        for (final java.lang.reflect.Method m : clazz.getDeclaredMethods()) {
+            String name = m.getName();
+            if (!"sendMsg".equals(name) && !"sendSsoMsg".equals(name)) continue;
+            Class<?>[] pts = m.getParameterTypes();
+            if (pts.length < 1 || !pts[0].getName().equals("com.tencent.qphone.base.remote.ToServiceMsg")) continue;
+            try {
+                m.setAccessible(true);
+                de.robv.android.xposed.XposedBridge.hookMethod(m, new de.robv.android.xposed.XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.args == null || param.args.length < 1 || param.args[0] == null) return;
+                        Object to = param.args[0];
+                        String command = null;
+                        try {
+                            Object c = XposedHelpers.callMethod(to, "getServiceCmd");
+                            command = c == null ? null : c.toString();
+                        } catch (Throwable ignored) {}
+                        boolean block = shouldBlock(command);
+                        KickCapture.recordSsoEvent("MsfServiceSdk." + name, command, block, to);
+
+                        if (!block) return;
+                        ReportCapture.recordCommand("NetworkReportHook",
+                                "MsfServiceSdk." + name, command, param.args);
+                        Class<?> returnType = m.getReturnType();
+                        if (returnType == void.class) {
+                            param.setResult(null);
+                            XposedEntry.log("Blocked MsfServiceSdk: " + command);
+                        } else if (returnType == int.class || returnType == long.class) {
+                            long seq = 0L;
+                            try {
+                                Object s = XposedHelpers.callMethod(to, "getRequestSsoSeq");
+                                if (s instanceof Number) seq = ((Number) s).longValue();
+                            } catch (Throwable ignored) {}
+                            if (returnType == int.class) param.setResult((int) seq);
+                            else param.setResult(seq);
+                            XposedEntry.log("Blocked MsfServiceSdk: " + command);
+                        } else if (returnType == boolean.class) {
+                            param.setResult(true);
+                            XposedEntry.log("Blocked MsfServiceSdk: " + command);
+                        } else {
+                            XposedEntry.log("MsfServiceSdk (not blocked, return type "
+                                    + returnType.getName() + "): " + command);
+                        }
+                    }
+                });
+                hooked++;
+            } catch (Throwable t) {
+                XposedEntry.log("hook MsfServiceSdk." + name + " failed: " + t);
+            }
+        }
+        XposedEntry.log("MsfServiceSdk hooks=" + hooked);
     }
 
     private static void hookMsfCore(XC_LoadPackage.LoadPackageParam lpparam) {

@@ -91,13 +91,6 @@ public final class KickRawCaptureHook {
         } catch (Throwable t) {
             XposedEntry.log(TAG + " login kick fallback hook error: " + t);
         }
-        try {
-            int n = hookMsfServiceSdkSend(cl);
-            if (n > 0) modules++;
-            installed += n;
-        } catch (Throwable t) {
-            XposedEntry.log(TAG + " MsfServiceSdk hook error: " + t);
-        }
         XposedEntry.log(TAG + " installed hooks=" + installed + " modules=" + modules
                 + " process=" + KickCapture.getProcessTag());
     }
@@ -328,37 +321,6 @@ public final class KickRawCaptureHook {
             }
         }
         XposedEntry.log(TAG + " KickApiImpl hooks=" + n);
-        return n;
-    }
-
-    // ==================== app-side outgoing SSO requests ====================
-
-    private static int hookMsfServiceSdkSend(ClassLoader cl) {
-        final String clsName = "com.tencent.mobileqq.msf.sdk.MsfServiceSdk";
-        Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-        if (cls == null) return 0;
-        int n = 0;
-        for (final Method m : cls.getDeclaredMethods()) {
-            if (!"sendMsg".equals(m.getName()) && !"sendSsoMsg".equals(m.getName())) continue;
-            Class<?>[] pts = m.getParameterTypes();
-            if (pts.length < 1 || !isType(pts[0], "com.tencent.qphone.base.remote.ToServiceMsg")) continue;
-            try {
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam p) {
-                        try {
-                            Object to = p.args[0];
-                            String cmd = KickCapture.getServiceCmd(to);
-                            KickCapture.recordSsoEvent("MsfServiceSdk." + m.getName(), cmd, false, to);
-                        } catch (Throwable ignored) {}
-                    }
-                });
-                n++;
-            } catch (Throwable t) {
-                XposedEntry.log(TAG + " hook MsfServiceSdk." + m.getName() + " failed: " + t);
-            }
-        }
-        XposedEntry.log(TAG + " MsfServiceSdk hooks=" + n);
         return n;
     }
 

@@ -28,8 +28,8 @@ android {
         applicationId "io.github.xalsace.qqbypass"
         minSdk 26
         targetSdk 34
-        versionCode 44
-        versionName "1.0.51"
+        versionCode 45
+        versionName "1.0.52"
 
         externalNativeBuild {
             cmake {
