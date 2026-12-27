@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
@@ -67,6 +68,7 @@ public final class ModuleStatus {
     private static String lastKickRecord;
 
     private static final Set<String> SEEN_MESSAGES = new HashSet<>();
+    private static final AtomicInteger FEKIT_MANIFEST_BLOCKS = new AtomicInteger();
 
     private ModuleStatus() {}
 
@@ -195,6 +197,10 @@ public final class ModuleStatus {
     public static synchronized void addLog(String message) {
         String msg = message == null ? "" : message;
         if (msg.trim().isEmpty()) return;
+        if (isFekitManifestBlock(msg)) {
+            FEKIT_MANIFEST_BLOCKS.incrementAndGet();
+            return;
+        }
         if (isUnneededLog(msg)) return;
         boolean keepRepeats = isKickRelated(msg);
         if (!keepRepeats && msg.startsWith("[NDIAG]")) {
@@ -212,6 +218,7 @@ public final class ModuleStatus {
         if (msg == null) return true;
         if (msg.startsWith("[日志节流]")) return true;
         if (msg.startsWith("[shield] hid memory ")) return true;
+        if (msg.startsWith("[shield] filter stream line")) return true;
         if (msg.startsWith("File.exists blocked: ")) return true;
         if (msg.startsWith("Neutralized Runtime.exec root probe: ")) return true;
         if (msg.startsWith("Package query blocked: ")) return true;
@@ -223,8 +230,15 @@ public final class ModuleStatus {
         if (msg.startsWith("[NDIAG]")) {
             String cat = ndiagCategory(msg);
             if ("dl".equals(cat)) return true;
-            if ("proc".equals(cat) && msg.contains("intercepted ")) return true;
+            if ("proc".equals(cat) && (msg.contains("intercepted ")
+                    || msg.contains("hid maps:")
+                    || msg.contains("hidden access:")
+                    || msg.contains("hid smaps total="))) return true;
             if ("fekit".equals(cat) && msg.contains("strstr-check")) return true;
+            if ("fekit".equals(cat) && isFekitManifestBlock(msg)) return true;
+            // Native diag prefixes repeated observations with xN. Keep xN only
+            // for deep/hook diagnostics; other xN categories are duplicate noise.
+            if (!"deep".equals(cat) && !"hook".equals(cat) && ndiagRepeatCount(msg) > 1) return true;
         }
         return false;
     }
@@ -240,6 +254,23 @@ public final class ModuleStatus {
         return s;
     }
 
+    private static boolean isFekitManifestBlock(String msg) {
+        if (msg == null || !msg.startsWith("[NDIAG]")) return false;
+        if (!"fekit".equals(ndiagCategory(msg))) return false;
+        return msg.contains("strcmp BLOCK") && msg.contains("META-INF/MANIFEST.MF");
+    }
+
+    private static int ndiagRepeatCount(String msg) {
+        try {
+            String rest = msg.substring(7).trim();
+            if (rest.startsWith("x")) {
+                int sp = rest.indexOf(' ');
+                if (sp > 1) return Integer.parseInt(rest.substring(1, sp));
+            }
+        } catch (Throwable ignored) {}
+        return 1;
+    }
+
     private static boolean shouldSkipExportLine(String line, Set<String> seen) {
         if (line == null || line.isEmpty()) return false;
         String msg = line;
@@ -247,6 +278,7 @@ public final class ModuleStatus {
                 && line.charAt(8) == ' ') {
             msg = line.substring(9);
         }
+        if (isFekitManifestBlock(msg)) return true;
         if (isUnneededLog(msg)) return true;
         if (isKickRelated(msg)) return false;
         if (msg.startsWith("[NDIAG]")) {
@@ -754,6 +786,10 @@ public final class ModuleStatus {
         try {
             sb.append("踢线原始包：").append(KickCapture.buildFileSummary()).append('\n');
         } catch (Throwable ignored) {}
+        int manifestBlocks = FEKIT_MANIFEST_BLOCKS.get();
+        if (manifestBlocks > 0) {
+            sb.append("fekit MANIFEST 扫描拦截：").append(manifestBlocks).append(" 次（同类已合并）\n");
+        }
         // 1.0.36: re-read last_kick.txt so a record written by another
         // process/earlier instance is reflected; also show the :MSF server
         // force-offline signal separately.
@@ -774,7 +810,7 @@ public final class ModuleStatus {
         // 1.0.43: kick raw capture goes BEFORE the line-limited logs so a
         // force-offline push cannot be swallowed by NDIAG noise or head/tail
         // truncation of subprocess logs.
-        sb.append("\n---- 踢线原始包落盘（独立 kick_raw.txt / kick_packets，最近约 240KB）----\n");
+        sb.append("\n---- 踢线原始包落盘（仅最近一次踢线，原始文件保留在 kick_raw.txt / kick_packets）----\n");
         try {
             String kickText = KickCapture.buildExportTail();
             sb.append(kickText == null || kickText.isEmpty() ? "（暂无踢线原始包捕获）\n" : kickText);

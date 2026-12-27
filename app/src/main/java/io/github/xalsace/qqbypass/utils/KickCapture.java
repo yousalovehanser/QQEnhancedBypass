@@ -660,21 +660,30 @@ public final class KickCapture {
         }
     }
 
-    /** Dedicated export section: raw kick records + packet file list. */
+    /** Dedicated export section: latest kick group only + its packet files. */
     public static String buildExportTail() {
         try {
             File dir = resolveLogDir();
             if (dir == null) return "（日志目录未就绪）\n";
-            StringBuilder sb = new StringBuilder();
+            StringBuilder raw = new StringBuilder();
             File cur = new File(dir, FILE_NAME);
             File prev = new File(dir, PREV_NAME);
             byte[] curTail = readTail(cur, MAX_EXPORT_BYTES);
             int remain = MAX_EXPORT_BYTES - curTail.length;
             byte[] prevTail = remain > 1024 ? readTail(prev, remain) : new byte[0];
-            if (prevTail.length > 0) sb.append(new String(prevTail, StandardCharsets.UTF_8));
-            if (curTail.length > 0) sb.append(new String(curTail, StandardCharsets.UTF_8));
-            if (sb.length() == 0) sb.append("（暂无踢线原始包捕获记录）\n");
-            if (!sb.toString().endsWith("\n")) sb.append('\n');
+            if (prevTail.length > 0) raw.append(new String(prevTail, StandardCharsets.UTF_8));
+            if (curTail.length > 0) raw.append(new String(curTail, StandardCharsets.UTF_8));
+
+            String kept = latestKickGroup(raw.toString());
+            StringBuilder sb = new StringBuilder();
+            if (kept.isEmpty()) {
+                sb.append("（暂无踢线原始包捕获记录）\n");
+            } else {
+                sb.append("（仅保留最近一次踢线；完整原始记录仍保存在 kick_raw.txt）\n");
+                sb.append(kept);
+                if (!kept.endsWith("\n")) sb.append('\n');
+            }
+
             File pd = new File(dir, PACKET_DIR_NAME);
             File[] files = pd.listFiles();
             List<File> bins = new ArrayList<>();
@@ -684,18 +693,61 @@ public final class KickCapture {
                 }
             }
             Collections.sort(bins, (a, b) -> a.getName().compareTo(b.getName()));
-            sb.append("---- kick_packets 原始二进制文件（").append(bins.size()).append(" 个）----\n");
-            if (bins.isEmpty()) {
-                sb.append("（暂无 .bin 文件）\n");
+            List<String> used = new ArrayList<>();
+            for (File f : bins) {
+                if (kept.contains("kick_packets/" + f.getName())) used.add(f.getName());
+            }
+            sb.append("---- kick_packets 原始二进制文件（共 ").append(bins.size())
+                    .append(" 个；最近一次踢线关联 ").append(used.size()).append(" 个）----\n");
+            if (used.isEmpty()) {
+                sb.append("（最近一次踢线未引用 .bin 文件）\n");
             } else {
-                for (File f : bins) {
-                    sb.append(f.getName()).append("  ").append(f.length()).append(" bytes\n");
+                for (String name : used) {
+                    File f = new File(pd, name);
+                    sb.append(name).append("  ").append(f.length()).append(" bytes\n");
                 }
             }
             return sb.toString();
         } catch (Throwable t) {
             return "（读取失败：" + t.getClass().getSimpleName() + "）\n";
         }
+    }
+
+    private static String latestKickGroup(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        int first = raw.indexOf("===== [");
+        if (first < 0) return "";
+        String body = raw.substring(first);
+        String[] recs = body.split("(?m)(?=^===== \\[)");
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+        long[] times = new long[recs.length];
+        long latest = Long.MIN_VALUE;
+        for (int i = 0; i < recs.length; i++) {
+            times[i] = Long.MIN_VALUE;
+            String r = recs[i];
+            int end = r.indexOf(']');
+            if (end > 8) {
+                String ts = r.substring(7, Math.min(end, r.length()));
+                try {
+                    Date d = fmt.parse(ts);
+                    if (d != null) {
+                        times[i] = d.getTime();
+                        if (times[i] > latest) latest = times[i];
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (latest == Long.MIN_VALUE) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < recs.length; i++) {
+            if (times[i] != Long.MIN_VALUE && latest - times[i] <= 3000L) {
+                out.append(recs[i]);
+                if (!recs[i].endsWith("\n")) out.append('\n');
+            }
+        }
+        String s = out.toString();
+        if (s.length() > 80 * 1024) s = s.substring(s.length() - 80 * 1024);
+        return s;
     }
 
     private static byte[] readTail(File f, int maxBytes) {
