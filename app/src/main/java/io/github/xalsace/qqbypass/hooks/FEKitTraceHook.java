@@ -12,6 +12,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 import io.github.xalsace.qqbypass.XposedEntry;
 import io.github.xalsace.qqbypass.config.HookConfig;
+import io.github.xalsace.qqbypass.utils.KickCapture;
 
 /**
  * 1.0.33 observation layer (Phase A) for QQ's FEKit / QSec / TuringFD surface.
@@ -189,6 +190,13 @@ public final class FEKitTraceHook {
             protected void beforeHookedMethod(MethodHookParam p) {
                 String cmd = p.args.length > 0 ? String.valueOf(p.args[0]) : "?";
                 String data = p.args.length > 1 ? clip(p.args[1], MAX_ARG) : "";
+                if (KickCapture.isKickEventName(cmd)) {
+                    KickCapture.captureKickEvent("FEKIT_DISPATCH",
+                            "cmd=" + cmd + "\ndata=" + data
+                                    + "\nargs:\n" + KickCapture.dumpArgs(p.args)
+                                    + "caller:\n" + KickCapture.captureStack(),
+                            null, null, false);
+                }
                 throttled("fe.dispatch:" + cmd, "[FEKIT-TRACE] dispatchEvent cmd=" + clip(cmd, 60)
                         + " data=" + data);
             }
@@ -351,6 +359,16 @@ public final class FEKitTraceHook {
                         protected void afterHookedMethod(MethodHookParam p) {
                             String cmd = p.args[1] == null ? "null" : clip(p.args[1], 60);
                             Object r = p.getResult();
+                            if (KickCapture.isForceOfflineCommand(cmd)) {
+                                KickCapture.captureKickEvent("MSF_SEC_A",
+                                        "msf.sec.a cmd=" + cmd + " " + signResultSummary(r)
+                                                + "\nto:\n"
+                                                + KickCapture.describeToServiceMsg(
+                                                        p.args.length > 0 ? p.args[0] : null)
+                                                + "caller:\n" + KickCapture.captureStack(),
+                                        KickCapture.getWupBuffer(p.args.length > 0 ? p.args[0] : null),
+                                        "to_" + cmd, true);
+                            }
                             throttled("msf.sec:" + cmd,
                                     "[FEKIT-TRACE] msf.sec.a cmd=" + cmd + " "
                                             + signResultSummary(r));

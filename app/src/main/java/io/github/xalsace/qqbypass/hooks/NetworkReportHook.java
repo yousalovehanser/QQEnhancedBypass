@@ -17,6 +17,7 @@ import io.github.xalsace.qqbypass.XposedEntry;
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.utils.HookUtils;
+import io.github.xalsace.qqbypass.utils.KickCapture;
 import io.github.xalsace.qqbypass.utils.ReportCapture;
 
 /**
@@ -88,7 +89,10 @@ public class NetworkReportHook {
                         if (param.args.length < 1 || !(param.args[0] instanceof String)) return;
 
                         String command = (String) param.args[0];
-                        if (shouldBlock(command)) {
+                        boolean block = shouldBlock(command);
+                        if (block) {
+                            KickCapture.recordSsoEvent("ChannelProxyExt." + methodName,
+                                    command, true, null);
                             ReportCapture.recordCommand("NetworkReportHook",
                                     "ChannelProxyExt." + methodName, command, param.args);
                             // Only override the return value if type-safe. setResult(null)
@@ -134,8 +138,12 @@ public class NetworkReportHook {
                     Object toServiceMsg = param.args[0];
                     Object cmdObj = XposedHelpers.callMethod(toServiceMsg, "getServiceCmd");
                     String command = cmdObj == null ? null : cmdObj.toString();
+                    boolean block = shouldBlock(command);
+                    // 1.0.43: record all SSO sends (heartbeats, RegisterProxy,
+                    // report commands and block decisions) in the kick ring.
+                    KickCapture.recordSsoEvent("MsfCore.sendSsoMsg", command, block, toServiceMsg);
 
-                    if (shouldBlock(command)) {
+                    if (block) {
                         ReportCapture.recordCommand("NetworkReportHook",
                                 "MsfCore.sendSsoMsg", command, param.args);
                         // Type-safe block: only override the return value if the hooked

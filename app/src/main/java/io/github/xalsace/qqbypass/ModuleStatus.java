@@ -22,6 +22,7 @@ import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
 import io.github.xalsace.qqbypass.hooks.ProtectionShieldHook;
 import io.github.xalsace.qqbypass.hooks.UnifiedHookCoordinator;
+import io.github.xalsace.qqbypass.utils.KickCapture;
 import io.github.xalsace.qqbypass.utils.ReportCapture;
 
 /**
@@ -222,6 +223,9 @@ public final class ModuleStatus {
         if (msg.startsWith("Neutralized Runtime.exec root probe: ")) return "Runtime.exec root probe";
         if (msg.startsWith("[Java] Blocked file check: ")) return "Java Blocked file check";
         if (msg.startsWith("Blocked Runtime.exec: ")) return "Blocked Runtime.exec";
+        // 1.0.43: native NDIAG /proc/smaps lines were flooding the 800-line
+        // session export; keep one per interval plus suppressed count.
+        if (msg.startsWith("[NDIAG]")) return "NDIAG";
         return null;
     }
 
@@ -715,6 +719,9 @@ public final class ModuleStatus {
             sb.append("（").append(entryDetail).append("）");
         }
         sb.append('\n');
+        try {
+            sb.append("踢线原始包：").append(KickCapture.buildFileSummary()).append('\n');
+        } catch (Throwable ignored) {}
         // 1.0.36: re-read last_kick.txt so a record written by another
         // process/earlier instance is reflected; also show the :MSF server
         // force-offline signal separately.
@@ -732,6 +739,16 @@ public final class ModuleStatus {
     public static synchronized String buildStatusText(Context context) {
         StringBuilder sb = new StringBuilder();
         sb.append(buildStatusHeaderText(context));
+        // 1.0.43: kick raw capture goes BEFORE the line-limited logs so a
+        // force-offline push cannot be swallowed by NDIAG noise or head/tail
+        // truncation of subprocess logs.
+        sb.append("\n---- 踢线原始包落盘（独立 kick_raw.txt / kick_packets，最近约 240KB）----\n");
+        try {
+            String kickText = KickCapture.buildExportTail();
+            sb.append(kickText == null || kickText.isEmpty() ? "（暂无踢线原始包捕获）\n" : kickText);
+        } catch (Throwable t) {
+            sb.append("（读取失败：").append(t.getClass().getSimpleName()).append("）\n");
+        }
         sb.append("\n---- 本次会话日志（落盘保留，最多 ")
                 .append(MAX_CURRENT_EXPORT_LINES).append(" 行）----\n");
         if (storageReady && sessionFile != null && sessionFile.isFile()) {

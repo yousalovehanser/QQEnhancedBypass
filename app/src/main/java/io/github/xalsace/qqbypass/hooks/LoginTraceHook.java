@@ -18,6 +18,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 import io.github.xalsace.qqbypass.XposedEntry;
 import io.github.xalsace.qqbypass.config.HookConfig;
+import io.github.xalsace.qqbypass.utils.KickCapture;
 
 /**
  * Observation-only diagnostics for silent logout / jump to login page.
@@ -106,6 +107,7 @@ public class LoginTraceHook {
                             if ("onNewIntent".equals(kind)) {
                                 Intent it = (p.args.length > 1 && p.args[1] instanceof Intent)
                                         ? (Intent) p.args[1] : null;
+                                KickCapture.captureIntentIfKick("Activity." + kind + "(" + cn + ")", it);
                                 if (login) {
                                     XposedEntry.log("[DIAG] LoginActivity." + kind
                                             + "(" + cn + ") intent=" + summarizeIntent(it)
@@ -114,8 +116,9 @@ public class LoginTraceHook {
                                 return;
                             }
                             if ("onCreate".equals(kind)) {
+                                Intent it = activity.getIntent();
+                                KickCapture.captureIntentIfKick("Activity." + kind + "(" + cn + ")", it);
                                 if (login) {
-                                    Intent it = activity.getIntent();
                                     XposedEntry.log("[DIAG] LoginActivity." + kind
                                             + "(" + cn + ") intent=" + summarizeIntent(it)
                                             + " caller=" + stackHint(6));
@@ -126,6 +129,8 @@ public class LoginTraceHook {
                             if (!cn.startsWith("com.tencent.mobileqq.")) return;
                             boolean changed = !cn.equals(lastResumedActivity);
                             lastResumedActivity = cn;
+                            KickCapture.captureIntentIfKick("Activity.onResume(" + cn + ")",
+                                    activity.getIntent());
                             if (login) {
                                 XposedEntry.log("[DIAG] LoginActivity.onResume(" + cn
                                         + ") intent=" + summarizeIntent(activity.getIntent())
@@ -183,6 +188,7 @@ public class LoginTraceHook {
                                     Object a = p.args[0];
                                     if (!(a instanceof Intent)) return;
                                     Intent it = (Intent) a;
+                                    KickCapture.captureIntentIfKick(clsName + "." + m.getName(), it);
                                     if (!isLoginIntent(it)) return;
                                     XposedEntry.log("[DIAG] Jump to LoginActivity via "
                                             + clsName + "." + m.getName()
@@ -206,7 +212,15 @@ public class LoginTraceHook {
 
     private static boolean isLoginIntent(Intent it) {
         try {
-            if (it.getAction() != null && it.getAction().contains("KICK_TO_LOGIN")) return true;
+            if (it.getAction() != null) {
+                String act = it.getAction();
+                if (act.contains("KICK_TO_LOGIN") || act.contains("ACCOUNT_KICKED")) return true;
+            }
+            try {
+                Bundle ex = it.getExtras();
+                if (ex != null && (ex.containsKey("login_page_action")
+                        || ex.containsKey("isSameDevice"))) return true;
+            } catch (Throwable ignored) {}
             if (it.getComponent() != null) {
                 String cn = it.getComponent().getClassName();
                 if (cn != null && cn.contains("LoginActivity")) return true;
@@ -246,6 +260,7 @@ public class LoginTraceHook {
                             Object a = p.args[intentIdx];
                             if (!(a instanceof Intent)) return;
                             Intent it = (Intent) a;
+                            KickCapture.captureIntentIfKick("Instrumentation." + m.getName(), it);
                             if (!isLoginIntent(it)) return;
                             XposedEntry.log("[DIAG] execStartActivity via Instrumentation."
                                     + m.getName()

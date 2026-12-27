@@ -34,6 +34,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 import io.github.xalsace.qqbypass.XposedEntry;
 import io.github.xalsace.qqbypass.config.HookConfig;
+import io.github.xalsace.qqbypass.utils.KickCapture;
 import io.github.xalsace.qqbypass.utils.ReportCapture;
 
 /**
@@ -209,6 +210,7 @@ public final class ProtectionShieldHook {
                 if (lpparam.appInfo != null) dd = lpparam.appInfo.dataDir;
             }
             ReportCapture.init(dd, pn);
+            KickCapture.init(dd, pn);
             LspatchTraceHider.install(lpparam);
         } catch (Throwable t) {
             XposedEntry.log("[shield] lspatch trace hider error: " + t);

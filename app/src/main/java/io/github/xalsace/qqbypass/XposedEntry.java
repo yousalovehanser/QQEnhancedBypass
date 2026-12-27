@@ -76,6 +76,15 @@ public class XposedEntry implements IXposedHookLoadPackage {
         log("DexKit enabled for this process: " + dexKitEnabled
                 + " (mainProcess=" + isMainProcess + ", mode=" + HookConfig.getActiveMode() + ")");
 
+        // 1.0.43: read-only force-offline raw capture. Installed before
+        // QQ950PatchHook so NTKickProcessor.b is recorded even when the kick
+        // backstop suppresses it later. Runs in main and :MSF processes.
+        try {
+            KickRawCaptureHook.hook(lpparam);
+        } catch (Throwable t) {
+            logError("KickRawCaptureHook error", t);
+        }
+
         // Settings status entry fallback: works immediately on Activity resume
         // and does not depend on DexKit being loadable in LSPatch Integrated.
         if (isMainProcess) {
