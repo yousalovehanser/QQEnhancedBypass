@@ -14,9 +14,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Set;
 
 import io.github.xalsace.qqbypass.config.HookConfig;
 import io.github.xalsace.qqbypass.detector.DexKitDetector;
@@ -41,7 +41,6 @@ public final class ModuleStatus {
     private static final int MAX_PENDING = 400;
     private static final int MAX_PREV_LINES = 300;
     private static final int MAX_CURRENT_EXPORT_LINES = 800;
-    private static final long NOISE_INTERVAL_MS = 5 * 60 * 1000L;
     private static final ArrayDeque<String> LOGS = new ArrayDeque<>();
     private static final ArrayDeque<String> PENDING = new ArrayDeque<>();
     private static final SimpleDateFormat TIME_FORMAT =
@@ -67,8 +66,7 @@ public final class ModuleStatus {
     private static boolean sessionRotated;
     private static String lastKickRecord;
 
-    private static final Map<String, Long> NOISE_LAST = new HashMap<>();
-    private static final Map<String, Integer> NOISE_SUPPRESSED = new HashMap<>();
+    private static final Set<String> SEEN_MESSAGES = new HashSet<>();
 
     private ModuleStatus() {}
 
@@ -196,44 +194,66 @@ public final class ModuleStatus {
 
     public static synchronized void addLog(String message) {
         String msg = message == null ? "" : message;
-        String bucket = noiseBucketFor(msg);
-        if (bucket == null) {
-            rawEmitLocked(msg);
+        if (msg.trim().isEmpty()) return;
+        if (isUnneededLog(msg)) return;
+        boolean keepRepeats = isKickRelated(msg);
+        if (!keepRepeats && msg.startsWith("[NDIAG]")) {
+            String cat = ndiagCategory(msg);
+            if ("deep".equals(cat) || "hook".equals(cat)) keepRepeats = true;
+        }
+        if (!keepRepeats && !SEEN_MESSAGES.add(normalizeForDedup(msg))) {
+            // 1.0.47: drop duplicate information silently; no throttle summary lines.
             return;
         }
-        long now = System.currentTimeMillis();
-        Long last = NOISE_LAST.get(bucket);
-        int suppressed = NOISE_SUPPRESSED.containsKey(bucket)
-                ? NOISE_SUPPRESSED.get(bucket) : 0;
-        if (last != null && now - last < NOISE_INTERVAL_MS) {
-            NOISE_SUPPRESSED.put(bucket, suppressed + 1);
-            return;
-        }
-        if (suppressed > 0) {
-            rawEmitLocked("[日志节流] 已抑制 " + suppressed
-                    + " 条重复探测日志（" + bucket + "）");
-        }
-        NOISE_LAST.put(bucket, now);
-        NOISE_SUPPRESSED.put(bucket, 0);
         rawEmitLocked(msg);
     }
 
-    private static String noiseBucketFor(String msg) {
-        if (msg.startsWith("File.exists blocked: ")) return "File.exists blocked";
-        if (msg.startsWith("Neutralized Runtime.exec root probe: ")) return "Runtime.exec root probe";
-        if (msg.startsWith("[Java] Blocked file check: ")) return "Java Blocked file check";
-        if (msg.startsWith("Blocked Runtime.exec: ")) return "Blocked Runtime.exec";
-        // 1.0.43: native NDIAG /proc/smaps lines were flooding the 800-line
-        // session export; keep one per interval plus suppressed count.
-        // 1.0.46: deep patch / hook install diagnostics must never be suppressed;
-        // other native categories get independent buckets so /proc noise cannot
-        // hide turing/qsec/fekit/dl events.
+    private static boolean isUnneededLog(String msg) {
+        if (msg == null) return true;
+        if (msg.startsWith("[日志节流]")) return true;
+        if (msg.startsWith("[shield] hid memory ")) return true;
+        if (msg.startsWith("File.exists blocked: ")) return true;
+        if (msg.startsWith("Neutralized Runtime.exec root probe: ")) return true;
+        if (msg.startsWith("Package query blocked: ")) return true;
+        if (msg.startsWith("Intercepted Wlogin device fingerprint")) return true;
+        if (msg.startsWith("[FEKIT-TRACE]")) {
+            return !(msg.contains("hooks installed") || msg.contains("hook fail")
+                    || msg.contains("not found") || msg.contains("error"));
+        }
         if (msg.startsWith("[NDIAG]")) {
             String cat = ndiagCategory(msg);
-            if ("deep".equals(cat) || "hook".equals(cat)) return null;
-            return cat.isEmpty() ? "NDIAG" : "NDIAG [" + cat + "]";
+            if ("dl".equals(cat)) return true;
+            if ("proc".equals(cat) && msg.contains("intercepted ")) return true;
+            if ("fekit".equals(cat) && msg.contains("strstr-check")) return true;
         }
-        return null;
+        return false;
+    }
+
+    private static String normalizeForDedup(String msg) {
+        String s = msg;
+        if (s.startsWith("[NDIAG]")) {
+            s = s.replaceFirst("^\\[NDIAG\\] x\\d+ ", "[NDIAG] ");
+        }
+        s = s.replaceAll("#\\d+$", "#N");
+        s = s.replaceAll("\\bpid=\\d+", "pid=N");
+        s = s.replaceAll("/proc/\\d+/", "/proc/PID/");
+        return s;
+    }
+
+    private static boolean shouldSkipExportLine(String line, Set<String> seen) {
+        if (line == null || line.isEmpty()) return false;
+        String msg = line;
+        if (line.length() >= 9 && line.charAt(2) == ':' && line.charAt(5) == ':'
+                && line.charAt(8) == ' ') {
+            msg = line.substring(9);
+        }
+        if (isUnneededLog(msg)) return true;
+        if (isKickRelated(msg)) return false;
+        if (msg.startsWith("[NDIAG]")) {
+            String cat = ndiagCategory(msg);
+            if ("deep".equals(cat) || "hook".equals(cat)) return false;
+        }
+        return !seen.add(normalizeForDedup(msg));
     }
 
     private static String ndiagCategory(String msg) {
@@ -247,18 +267,6 @@ public final class ModuleStatus {
             if (end > 1) return rest.substring(1, end);
         }
         return "";
-    }
-
-    private static void flushAllNoiseSummariesLocked() {
-        for (Map.Entry<String, Integer> entry : NOISE_SUPPRESSED.entrySet()) {
-            int count = entry.getValue();
-            if (count <= 0) continue;
-            String bucket = entry.getKey();
-            entry.setValue(0);
-            NOISE_LAST.put(bucket, System.currentTimeMillis());
-            rawEmitLocked("[日志节流] 已抑制 " + count
-                    + " 条重复探测日志（" + bucket + "）");
-        }
     }
 
     private static boolean isKickRelated(String message) {
@@ -514,7 +522,9 @@ public final class ModuleStatus {
         try {
             // Tail read up to 4 MB raw bytes, bypassing the hooked readLine.
             String raw = readRawText(file, 4L * 1024 * 1024, true);
+            Set<String> seen = new HashSet<>();
             for (String line : splitLines(raw)) {
+                if (shouldSkipExportLine(line, seen)) continue;
                 tail.addLast(line);
                 while (tail.size() > maxLines) tail.removeFirst();
             }
@@ -539,7 +549,10 @@ public final class ModuleStatus {
         try {
             // 8 MB raw window (tail-aligned if larger); bypasses hooked readLine.
             String raw = readRawText(file, 8L * 1024 * 1024, true);
-            all.addAll(splitLines(raw));
+            Set<String> seen = new HashSet<>();
+            for (String line : splitLines(raw)) {
+                if (!shouldSkipExportLine(line, seen)) all.add(line);
+            }
             if (all.size() > 12000) {
                 all = new ArrayList<>(all.subList(all.size() - 12000, all.size()));
             }
@@ -666,7 +679,6 @@ public final class ModuleStatus {
      */
     public static synchronized String buildStatusHeaderText(Context context) {
         attachContext(context);
-        flushAllNoiseSummariesLocked();
 
         StringBuilder sb = new StringBuilder();
         sb.append("QQEnhancedBypass 模块状态\n");
