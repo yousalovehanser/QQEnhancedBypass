@@ -104,6 +104,14 @@ public final class StatusUi {
 
         root.addView(header());
 
+        addActionPair(root,
+                "导出日志", new View.OnClickListener() {
+                    @Override public void onClick(View v) { exportLogFile(); }
+                },
+                "重启 QQ", new View.OnClickListener() {
+                    @Override public void onClick(View v) { confirmRestartQQ(); }
+                });
+
         section(root, "模块状态");
         statusRow(root, "模块版本", BuildConfig.VERSION_NAME + "-lspatch-adapt");
         String host = "";
@@ -140,19 +148,12 @@ public final class StatusUi {
                 "复制状态", new View.OnClickListener() {
                     @Override public void onClick(View v) { copyStatus(); }
                 },
-                "导出日志", new View.OnClickListener() {
-                    @Override public void onClick(View v) { exportLogFile(); }
-                });
-        addActionPair(root,
                 "刷新", new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         Context base = unwrapActivity(context);
                         dialog.dismiss();
                         show(base != null ? base : context);
                     }
-                },
-                "重启 QQ", new View.OnClickListener() {
-                    @Override public void onClick(View v) { confirmRestartQQ(); }
                 });
 
         root.addView(primaryButton("关闭", new View.OnClickListener() {
