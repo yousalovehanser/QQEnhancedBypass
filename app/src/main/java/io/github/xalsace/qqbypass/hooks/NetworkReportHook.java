@@ -12,6 +12,7 @@ import org.luckypray.dexkit.result.MethodData;
 
 import java.lang.reflect.Member;
 import java.util.List;
+import java.util.Locale;
 
 import io.github.xalsace.qqbypass.XposedEntry;
 import io.github.xalsace.qqbypass.config.HookConfig;
@@ -55,8 +56,25 @@ public class NetworkReportHook {
         "clilogsvc.uploadreq",
         "ssoqimeicheckreport",
         "qimeireport",
-        "qqlog_server.portal"
+        "qqlog_server.portal",
+        // 1.0.53: telemetry channels still left open in 1.0.52. Mini-program
+        // launch sent LightAppSvc.mini_app_report_transfer.DataReport (up to
+        // ~27KB per packet) from :mini, and every process kept sending
+        // App_reportRDM (process_kill_monitor / actMainResume / deviceScore).
+        // These are report/telemetry only; blocking them does not touch IM
+        // login, heartbeat or sync commands.
+        "LightAppSvc.mini_app_report_transfer",
+        "App_reportRDM",
+        "trpc.qqlog"
     };
+
+    /** High-volume telemetry: keep the block decision in the SSO ring only. */
+    private static boolean isRingOnlyCommand(String command) {
+        if (command == null) return false;
+        String l = command.toLowerCase(Locale.ROOT);
+        return l.contains("app_reportrdm")
+                || l.contains("lightappsvc.mini_app_report_transfer");
+    }
 
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!HookConfig.ENABLE_NETWORK_INTERCEPT) return;
@@ -96,8 +114,10 @@ public class NetworkReportHook {
                         if (block) {
                             KickCapture.recordSsoEvent("ChannelProxyExt." + methodName,
                                     command, true, null);
-                            ReportCapture.recordCommand("NetworkReportHook",
-                                    "ChannelProxyExt." + methodName, command, param.args);
+                            if (!isRingOnlyCommand(command)) {
+                                ReportCapture.recordCommand("NetworkReportHook",
+                                        "ChannelProxyExt." + methodName, command, param.args);
+                            }
                             // Only override the return value if type-safe. setResult(null)
                             // crashes (uncatchable ClassCastException in proceed()) when the
                             // method returns a primitive.
@@ -162,8 +182,10 @@ public class NetworkReportHook {
                         KickCapture.recordSsoEvent("MsfServiceSdk." + name, command, block, to);
 
                         if (!block) return;
-                        ReportCapture.recordCommand("NetworkReportHook",
-                                "MsfServiceSdk." + name, command, param.args);
+                        if (!isRingOnlyCommand(command)) {
+                            ReportCapture.recordCommand("NetworkReportHook",
+                                    "MsfServiceSdk." + name, command, param.args);
+                        }
                         Class<?> returnType = m.getReturnType();
                         if (returnType == void.class) {
                             param.setResult(null);
@@ -211,8 +233,10 @@ public class NetworkReportHook {
                     KickCapture.recordSsoEvent("MsfCore.sendSsoMsg", command, block, toServiceMsg);
 
                     if (block) {
-                        ReportCapture.recordCommand("NetworkReportHook",
-                                "MsfCore.sendSsoMsg", command, param.args);
+                        if (!isRingOnlyCommand(command)) {
+                            ReportCapture.recordCommand("NetworkReportHook",
+                                    "MsfCore.sendSsoMsg", command, param.args);
+                        }
                         // Type-safe block: only override the return value if the hooked
                         // method actually returns int/long/void. Setting a wrong-typed
                         // result triggers an uncatchable ClassCastException in Xposed's
@@ -330,9 +354,10 @@ public class NetworkReportHook {
 
     private static boolean shouldBlock(String command) {
         if (command == null) return false;
+        String lc = command.toLowerCase(Locale.ROOT);
 
         for (String blockCmd : BLOCK_COMMANDS) {
-            if (command.contains(blockCmd)) {
+            if (lc.contains(blockCmd.toLowerCase(Locale.ROOT))) {
                 return true;
             }
         }

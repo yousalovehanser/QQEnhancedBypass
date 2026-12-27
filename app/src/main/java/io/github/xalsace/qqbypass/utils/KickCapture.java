@@ -70,7 +70,17 @@ public final class KickCapture {
         try {
             String p = processName == null ? "" : processName;
             int idx = p.indexOf(':');
-            String tag = idx >= 0 ? p.substring(idx + 1) : "main";
+            String tag;
+            if (idx >= 0) {
+                tag = p.substring(idx + 1);
+            } else if (p.isEmpty() || "com.tencent.mobileqq".equals(p)) {
+                tag = "main";
+            } else {
+                // 1.0.53: colon-less remote processes such as
+                // com.tencent.ilink.ServiceProcess are NOT the main process.
+                int dot = p.lastIndexOf('.');
+                tag = dot >= 0 ? p.substring(dot + 1) : p;
+            }
             tag = tag.replaceAll("[^A-Za-z0-9_.-]", "_");
             if (tag.isEmpty()) tag = "main";
             processTag = tag;
