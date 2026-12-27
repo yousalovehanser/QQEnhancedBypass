@@ -194,7 +194,7 @@ public final class KickCapture {
             if (bizCode == null) bizCode = tryField(from, "businessFailCode");
             Object bizMsg = tryCall(from, "getBusinessFailMsg");
             Object errMsg = tryCall(from, "getErrorMsg");
-            boolean error = nonZero(resultCode) || nonZero(bizCode)
+            boolean error = isFailCode(resultCode) || isFailCode(bizCode)
                     || nonEmpty(bizMsg) || nonEmpty(errMsg);
             String lc = cmd == null ? "" : cmd.toLowerCase(Locale.ROOT);
             boolean auth = lc.contains("login") || lc.contains("auth")
@@ -249,9 +249,8 @@ public final class KickCapture {
             synchronized (SSO_RING) {
                 for (String line : SSO_RING) sb.append(line).append('\n');
             }
-            File tmp = new File(dir, "sso_ring_" + processTag + ".tmp");
             File out = new File(dir, "sso_ring_" + processTag + ".txt");
-            FileOutputStream fos = new FileOutputStream(tmp, false);
+            FileOutputStream fos = new FileOutputStream(out, false);
             try {
                 fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
                 fos.flush();
@@ -259,8 +258,6 @@ public final class KickCapture {
             } finally {
                 fos.close();
             }
-            if (out.exists()) out.delete();
-            if (!tmp.renameTo(out)) tmp.renameTo(out);
         } catch (Throwable ignored) {}
     }
 
@@ -301,11 +298,15 @@ public final class KickCapture {
         return sb.toString();
     }
 
-    private static boolean nonZero(Object v) {
+    private static boolean isFailCode(Object v) {
+        // QQ MSF uses 1000 as the success code (not 0). Only non-zero,
+        // non-1000 result/business codes are failures.
         if (v == null) return false;
-        if (v instanceof Number) return ((Number) v).longValue() != 0L;
-        if (v instanceof Boolean) return (Boolean) v;
-        try { return Long.parseLong(String.valueOf(v)) != 0L; } catch (Throwable ignored) { return false; }
+        long n;
+        if (v instanceof Number) n = ((Number) v).longValue();
+        else if (v instanceof Boolean) return (Boolean) v;
+        else { try { n = Long.parseLong(String.valueOf(v)); } catch (Throwable ignored) { return false; } }
+        return n != 0L && n != 1000L;
     }
 
     private static boolean nonEmpty(Object v) {
@@ -677,6 +678,7 @@ public final class KickCapture {
     public static void captureIntentIfKick(String source, Intent it) {
         try {
             if (!isKickIntent(it)) return;
+            if (source != null && source.contains("Activity.onResume(")) return;
             String action = it.getAction();
             String msg = null, reason = null, pageAction = null;
             Bundle ex = it.getExtras();
@@ -870,6 +872,7 @@ public final class KickCapture {
         for (int i = 0; i < recs.length; i++) {
             times[i] = Long.MIN_VALUE;
             String r = recs[i];
+            if (isStaleKickRecord(r)) continue;
             int end = r.indexOf(']');
             if (end > 8) {
                 String ts = r.substring(7, Math.min(end, r.length()));
@@ -885,6 +888,7 @@ public final class KickCapture {
         if (latest == Long.MIN_VALUE) return "";
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < recs.length; i++) {
+            if (isStaleKickRecord(recs[i])) continue;
             if (times[i] != Long.MIN_VALUE && latest - times[i] <= 3000L) {
                 out.append(recs[i]);
                 if (!recs[i].endsWith("\n")) out.append('\n');
@@ -893,6 +897,11 @@ public final class KickCapture {
         String s = out.toString();
         if (s.length() > 80 * 1024) s = s.substring(s.length() - 80 * 1024);
         return s;
+    }
+
+    private static boolean isStaleKickRecord(String rec) {
+        return rec != null && rec.contains(" KICK_INTENT =====")
+                && rec.contains("source=Activity.onResume(");
     }
 
     private static byte[] readTail(File f, int maxBytes) {

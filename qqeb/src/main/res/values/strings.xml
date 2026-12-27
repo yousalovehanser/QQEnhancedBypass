@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">qqeb</string>
+    <string name="module_description">qqeb：强制 libfekit.so 自校验返回 true（仅保留状态与日志导出）</string>
+</resources>
