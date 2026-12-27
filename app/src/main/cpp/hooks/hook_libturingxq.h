@@ -12,4 +12,6 @@ void install_hooks();
 
 } // namespace hook_libturingxq
 
+extern "C" long hook_deep_real_syscall(long,long,long,long,long,long,long);
+
 #endif // NATIVE_BYPASS_HOOK_LIBTURINGXQ_H

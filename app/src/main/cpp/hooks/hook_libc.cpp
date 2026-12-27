@@ -11,6 +11,8 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <stdlib.h>
 #include <ctype.h>
 #include <string>
 #include <set>
@@ -124,7 +126,7 @@ static bool is_hidden_path(const char* path) {
     return is_hidden_path(path, false);
 }
 
-enum ProcKind { PROC_NONE, PROC_MAPS, PROC_SMAPS, PROC_MOUNTINFO, PROC_MOUNTS, PROC_STATUS };
+enum ProcKind { PROC_NONE, PROC_MAPS, PROC_SMAPS, PROC_MOUNTINFO, PROC_MOUNTS, PROC_STATUS, PROC_ENVIRON, PROC_CMDLINE };
 
 static ProcKind proc_kind(const char* path) {
     if (!path) return PROC_NONE;
@@ -138,6 +140,13 @@ static ProcKind proc_kind(const char* path) {
     if (p == "/proc/self/mountinfo" || ends_with(p, "/mountinfo")) return PROC_MOUNTINFO;
     if (p == "/proc/self/mounts" || ends_with(p, "/mounts")) return PROC_MOUNTS;
     if (p == "/proc/self/status" || ends_with(p, "/status")) return PROC_STATUS;
+    if (p == "/proc/self/environ" || ends_with(p, "/environ")) return PROC_ENVIRON;
+    // /proc/self/cmdline is read by QQ's own ProcessCheck, allow it; other
+    // pids' cmdline is used to enumerate root managers, so filter it.
+    if (ends_with(p, "/cmdline") && p != "/proc/self/cmdline"
+        && p != "/proc/thread-self/cmdline") {
+        return PROC_CMDLINE;
+    }
     return PROC_NONE;
 }
 
@@ -148,6 +157,8 @@ static const char* proc_kind_name(ProcKind kind) {
         case PROC_MOUNTINFO: return "mountinfo";
         case PROC_MOUNTS: return "mounts";
         case PROC_STATUS: return "status";
+        case PROC_ENVIRON: return "environ";
+        case PROC_CMDLINE: return "cmdline";
         default: return "proc";
     }
 }
@@ -221,6 +232,25 @@ static FILE* build_filtered_proc(const char* path, ProcKind kind) {
     if (!fake) {
         fclose(real);
         return nullptr;
+    }
+
+    if (kind == PROC_ENVIRON || kind == PROC_CMDLINE) {
+        char buf[8192];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, real);
+        buf[n] = 0;
+        std::string lower(buf, n);
+        for (char& c : lower) c = (char)tolower((unsigned char)c);
+        bool bad = contains_any_token(lower, kBlacklist)
+                || contains_any_token(lower, kModuleBlacklist);
+        if (!bad) {
+            fwrite(buf, 1, n, fake);
+        } else {
+            ProcHideAgg agg;
+            note_hidden_proc_line(proc_kind_name(kind), proc_kind_name(kind), agg);
+        }
+        fclose(real);
+        rewind(fake);
+        return fake;
     }
 
     char line[1024];
@@ -344,6 +374,59 @@ static int fake_open(const char* pathname, int flags, ...) {
     return BYTEHOOK_CALL_PREV(fake_open, pathname, flags, mode);
 }
 
+static int fake_open_2(const char* pathname, int flags) {
+    BYTEHOOK_STACK_SCOPE();
+
+    if (is_hidden_path(pathname, true)) {
+        diag_record("proc", "hidden __open_2: %.120s", pathname ? pathname : "?");
+        errno = ENOENT;
+        return -1;
+    }
+
+    ProcKind kind = proc_kind(pathname);
+    if (kind != PROC_NONE && !t_in_filter) {
+        t_in_filter = true;
+        FILE* fake = build_filtered_proc(pathname, kind);
+        t_in_filter = false;
+        if (fake) {
+            int fd = dup(fileno(fake));
+            fclose(fake);
+            if (fd >= 0) {
+                lseek(fd, 0, SEEK_SET);
+                LOGI("Intercepted __open_2: %s", pathname);
+                return fd;
+            }
+        }
+    }
+    return BYTEHOOK_CALL_PREV(fake_open_2, pathname, flags);
+}
+
+static int fake_openat_2(int dirfd, const char* pathname, int flags) {
+    BYTEHOOK_STACK_SCOPE();
+
+    if (is_hidden_path(pathname, true)) {
+        errno = ENOENT;
+        return -1;
+    }
+
+    ProcKind kind = proc_kind(pathname);
+    if (kind != PROC_NONE && !t_in_filter) {
+        t_in_filter = true;
+        FILE* fake = build_filtered_proc(pathname, kind);
+        t_in_filter = false;
+        if (fake) {
+            int fd = dup(fileno(fake));
+            fclose(fake);
+            if (fd >= 0) {
+                lseek(fd, 0, SEEK_SET);
+                LOGI("Intercepted __openat_2: %s", pathname);
+                return fd;
+            }
+        }
+    }
+    return BYTEHOOK_CALL_PREV(fake_openat_2, dirfd, pathname, flags);
+}
+
 static int fake_openat(int dirfd, const char* pathname, int flags, ...) {
     BYTEHOOK_STACK_SCOPE();
 
@@ -426,6 +509,38 @@ static int fake_stat(const char* pathname, struct stat* buf) {
         return -1;
     }
     return BYTEHOOK_CALL_PREV(fake_stat, pathname, buf);
+}
+
+static int fake_statfs(const char* pathname, struct statfs* buf) {
+    BYTEHOOK_STACK_SCOPE();
+    if (is_hidden_path(pathname, true)) {
+        diag_record("proc", "hidden statfs: %.120s", pathname ? pathname : "?");
+        errno = ENOENT;
+        return -1;
+    }
+    return BYTEHOOK_CALL_PREV(fake_statfs, pathname, buf);
+}
+
+static const char* const kEnvBlacklist[] = {
+    "magisk", "kernelsu", "ksu", "lsposed", "lspatch", "xposed", "zygisk",
+    "frida", "riru", "shamiko", "apatch", "substrate", nullptr
+};
+
+static char* fake_getenv(const char* name) {
+    BYTEHOOK_STACK_SCOPE();
+    if (name) {
+        char lower[128];
+        size_t n = strnlen(name, sizeof(lower) - 1);
+        for (size_t i = 0; i < n; i++) lower[i] = (char)tolower((unsigned char)name[i]);
+        lower[n] = 0;
+        for (int i = 0; kEnvBlacklist[i]; i++) {
+            if (strstr(lower, kEnvBlacklist[i])) {
+                diag_record("proc", "hidden getenv: %.100s", name);
+                return nullptr;
+            }
+        }
+    }
+    return BYTEHOOK_CALL_PREV(fake_getenv, name);
 }
 
 static int fake_lstat(const char* pathname, struct stat* buf) {
@@ -522,6 +637,24 @@ static int fake_system_property_get(const char* name, char* value) {
     return BYTEHOOK_CALL_PREV(fake_system_property_get, name, value);
 }
 
+bool is_hidden_path_for_detector(const char* path) {
+    return is_hidden_path(path, true);
+}
+
+int open_filtered_proc_fd(const char* path) {
+    ProcKind kind = proc_kind(path);
+    if (kind == PROC_NONE) return -1;
+    if (t_in_filter) return -1;
+    t_in_filter = true;
+    FILE* fake = build_filtered_proc(path, kind);
+    t_in_filter = false;
+    if (!fake) return -1;
+    int fd = dup(fileno(fake));
+    fclose(fake);
+    if (fd >= 0) lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
 void install_hooks() {
     LOGI("Installing libc hooks (ByteHook)...");
     ensure_real_funcs();
@@ -543,18 +676,23 @@ void install_hooks() {
     // destabilize ART/QQ startup and hides randomized /data/app paths.
     const char* targets[] = {
         "libfekit.so", "libturingxq.so", "libturingmfa.so",
-        "libMSFKernel.so", "libQSec.so", nullptr
+        "libMSFKernel.so", "libQSec.so", "libmsfbootV2.so", nullptr
     };
     const char* symbols[] = {
-        "open", "openat", "stat", "lstat", "opendir", "readdir", "memmem", nullptr
+        "open", "openat", "__open_2", "__openat_2",
+        "stat", "lstat", "statfs", "getenv", "opendir", "readdir", "memmem", nullptr
     };
     for (int t = 0; targets[t]; t++) {
         for (int s = 0; symbols[s]; s++) {
             bytehook_hook_single(targets[t], nullptr, symbols[s],
                 (void*)(strcmp(symbols[s], "open") == 0 ? (void*)fake_open :
                         strcmp(symbols[s], "openat") == 0 ? (void*)fake_openat :
+                        strcmp(symbols[s], "__open_2") == 0 ? (void*)fake_open_2 :
+                        strcmp(symbols[s], "__openat_2") == 0 ? (void*)fake_openat_2 :
                         strcmp(symbols[s], "stat") == 0 ? (void*)fake_stat :
                         strcmp(symbols[s], "lstat") == 0 ? (void*)fake_lstat :
+                        strcmp(symbols[s], "statfs") == 0 ? (void*)fake_statfs :
+                        strcmp(symbols[s], "getenv") == 0 ? (void*)fake_getenv :
                         strcmp(symbols[s], "opendir") == 0 ? (void*)fake_opendir :
                         strcmp(symbols[s], "readdir") == 0 ? (void*)fake_readdir :
                         (void*)fake_memmem),

@@ -57,7 +57,7 @@ void install_hooks() {
 
     const char* targets[] = {
         "libfekit.so", "libturingxq.so", "libturingmfa.so",
-        "libQSec.so", "libMSFKernel.so", nullptr
+        "libQSec.so", "libMSFKernel.so", "libmsfbootV2.so", nullptr
     };
     for (int i = 0; targets[i]; i++) {
         bytehook_stub_t stub = bytehook_hook_single(

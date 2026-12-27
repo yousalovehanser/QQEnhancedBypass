@@ -17,6 +17,7 @@
 #include "hooks/hook_libmsfkernel.h"
 #include "hooks/hook_libturingmfa.h"
 #include "hooks/hook_dl.h"
+#include "hooks/hook_deep_native.h"
 #include "utils/diag.h"
 
 /**
@@ -113,6 +114,9 @@ static void* install_hooks_thread(void* arg) {
     install_qsec_hooks();        // Anti-hook detection
     install_msfkernel_hooks();   // qimei36 fingerprint injection
     install_turingmfa_hooks();   // Risk reporting channel
+
+    // 4.5 deep inline patches (1.0.44): raw syscall / native signature checks
+    hook_deep_native::install_hooks();
 
     // 5. libMSF hooks (signature verification - experimental, disabled for stability)
     // hook_libmsf::install_hooks();

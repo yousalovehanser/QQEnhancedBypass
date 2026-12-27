@@ -18,6 +18,7 @@ add_library(
     hooks/hook_libmsfkernel.cpp
     hooks/hook_libturingmfa.cpp
     hooks/hook_dl.cpp
+        hooks/hook_deep_native.cpp
     utils/log.cpp
     utils/diag.cpp
 )
