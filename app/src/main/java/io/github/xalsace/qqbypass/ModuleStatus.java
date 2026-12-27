@@ -232,6 +232,7 @@ public final class ModuleStatus {
             if ("dl".equals(cat)) return true;
             if ("proc".equals(cat) && (msg.contains("intercepted ")
                     || msg.contains("hid maps:")
+                    || msg.contains("hid maps total=")
                     || msg.contains("hidden access:")
                     || msg.contains("hid smaps total="))) return true;
             if ("fekit".equals(cat) && msg.contains("strstr-check")) return true;
@@ -257,7 +258,8 @@ public final class ModuleStatus {
     private static boolean isFekitManifestBlock(String msg) {
         if (msg == null || !msg.startsWith("[NDIAG]")) return false;
         if (!"fekit".equals(ndiagCategory(msg))) return false;
-        return msg.contains("strcmp BLOCK") && msg.contains("META-INF/MANIFEST.MF");
+        return msg.contains("strcmp BLOCK")
+                && (msg.contains("META-INF/MANIFEST.MF") || msg.contains("qself.dat"));
     }
 
     private static int ndiagRepeatCount(String msg) {
@@ -788,7 +790,7 @@ public final class ModuleStatus {
         } catch (Throwable ignored) {}
         int manifestBlocks = FEKIT_MANIFEST_BLOCKS.get();
         if (manifestBlocks > 0) {
-            sb.append("fekit MANIFEST 扫描拦截：").append(manifestBlocks).append(" 次（同类已合并）\n");
+            sb.append("fekit 资源扫描比对拦截：").append(manifestBlocks).append(" 次（同类已合并）\n");
         }
         // 1.0.36: re-read last_kick.txt so a record written by another
         // process/earlier instance is reflected; also show the :MSF server

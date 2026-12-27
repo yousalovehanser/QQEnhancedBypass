@@ -53,6 +53,8 @@ public final class KickCapture {
     private static volatile File packetDir;
     private static volatile String processTag = "main";
     private static volatile ClassLoader hostClassLoader;
+    private static volatile String lastIntentKey;
+    private static volatile long lastIntentAt;
     private static final SimpleDateFormat TIME_FORMAT =
             new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
     private static final SimpleDateFormat HMS_FORMAT =
@@ -177,21 +179,149 @@ public final class KickCapture {
                 if (!as.isEmpty()) sb.append(" attrs=").append(as);
             }
             String line = capChars(sb.toString(), 700);
-            synchronized (SSO_RING) {
-                SSO_RING.addLast(line);
-                while (SSO_RING.size() > MAX_RING) SSO_RING.removeFirst();
+            appendRingLine(line);
+            persistRingIfSubprocess();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 1.0.49: record app/MSF error or auth SSO responses (e.g. -10003/w21). */
+    public static void recordSsoResponse(String source, Object to, Object from) {
+        try {
+            if (from == null) return;
+            String cmd = getServiceCmd(from);
+            Object resultCode = tryCall(from, "getResultCode");
+            Object bizCode = tryCall(from, "getBusinessFailCode");
+            if (bizCode == null) bizCode = tryField(from, "businessFailCode");
+            Object bizMsg = tryCall(from, "getBusinessFailMsg");
+            Object errMsg = tryCall(from, "getErrorMsg");
+            boolean error = nonZero(resultCode) || nonZero(bizCode)
+                    || nonEmpty(bizMsg) || nonEmpty(errMsg);
+            String lc = cmd == null ? "" : cmd.toLowerCase(Locale.ROOT);
+            boolean auth = lc.contains("login") || lc.contains("auth")
+                    || lc.contains("ticket") || lc.contains("account")
+                    || lc.contains("token") || lc.contains("kick")
+                    || lc.contains("offline");
+            if (!error && !auth) return;
+            StringBuilder sb = new StringBuilder();
+            sb.append('[').append(hms()).append("][").append(processTag).append("] ")
+                    .append(source == null ? "?" : source)
+                    .append(" RESP cmd=").append(cmd == null ? "?" : cmd)
+                    .append(" resultCode=").append(resultCode == null ? "?" : resultCode)
+                    .append(" bizFailCode=").append(bizCode == null ? "?" : bizCode)
+                    .append(" bizFailMsg=").append(bizMsg == null ? "" : quote(String.valueOf(bizMsg)))
+                    .append(" errorMsg=").append(errMsg == null ? "" : quote(String.valueOf(errMsg)));
+            Object srcMsg = to != null ? to : from;
+            Object seq = tryCall(srcMsg, "getRequestSsoSeq");
+            if (seq == null) seq = tryCall(srcMsg, "getSsoSeq");
+            sb.append(" seq=").append(seq == null ? "?" : seq);
+            Object uin = tryCall(srcMsg, "getUin");
+            if (uin == null) uin = tryField(srcMsg, "uin");
+            sb.append(" uin=").append(uin == null ? "?" : uin);
+            Object attrs = tryCall(from, "getAttributes");
+            if (attrs == null) attrs = tryField(from, "attributes");
+            String as = formatMap(attrs, 400);
+            if (!as.isEmpty()) sb.append(" attrs=").append(as);
+            byte[] raw = getWupBuffer(from);
+            if (raw != null) {
+                sb.append(" wupLen=").append(raw.length);
+                if (error) sb.append(" wupHead=").append(hexHead(raw, 48));
             }
+            String line = capChars(sb.toString(), 900);
+            appendRingLine(line);
+            persistRingIfSubprocess();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void appendRingLine(String line) {
+        if (line == null) return;
+        synchronized (SSO_RING) {
+            SSO_RING.addLast(line);
+            while (SSO_RING.size() > MAX_RING) SSO_RING.removeFirst();
+        }
+    }
+
+    private static void persistRingIfSubprocess() {
+        if ("main".equals(processTag)) return;
+        try {
+            File dir = resolveLogDir();
+            if (dir == null) return;
+            StringBuilder sb = new StringBuilder();
+            synchronized (SSO_RING) {
+                for (String line : SSO_RING) sb.append(line).append('\n');
+            }
+            File tmp = new File(dir, "sso_ring_" + processTag + ".tmp");
+            File out = new File(dir, "sso_ring_" + processTag + ".txt");
+            FileOutputStream fos = new FileOutputStream(tmp, false);
+            try {
+                fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+                fos.getFD().sync();
+            } finally {
+                fos.close();
+            }
+            if (out.exists()) out.delete();
+            if (!tmp.renameTo(out)) tmp.renameTo(out);
         } catch (Throwable ignored) {}
     }
 
     public static String buildSsoRingDump() {
         StringBuilder sb = new StringBuilder();
         synchronized (SSO_RING) {
-            if (SSO_RING.isEmpty()) return "（当前进程 SSO 环形缓冲暂无记录）\n";
-            sb.append("SSO ring（最近 ").append(SSO_RING.size())
-                    .append(" 条，含心跳/RegisterProxy/上报/是否拦截）：\n");
-            for (String line : SSO_RING) sb.append("  ").append(line).append('\n');
+            if (SSO_RING.isEmpty()) {
+                sb.append("（当前主进程 SSO 环形缓冲暂无记录）\n");
+            } else {
+                sb.append("SSO ring（最近 ").append(SSO_RING.size())
+                        .append(" 条，含心跳/RegisterProxy/上报/是否拦截/响应错误）：\n");
+                for (String line : SSO_RING) sb.append("  ").append(line).append('\n');
+            }
         }
+        try {
+            File dir = resolveLogDir();
+            if (dir != null) {
+                File[] files = dir.listFiles();
+                if (files != null) {
+                    List<File> rings = new ArrayList<>();
+                    for (File f : files) {
+                        if (f != null && f.isFile() && f.getName().startsWith("sso_ring_")
+                                && f.getName().endsWith(".txt")) rings.add(f);
+                    }
+                    Collections.sort(rings, (a, b) -> a.getName().compareTo(b.getName()));
+                    for (File f : rings) {
+                        byte[] data = readTail(f, 12 * 1024);
+                        if (data.length == 0) continue;
+                        String text = new String(data, StandardCharsets.UTF_8);
+                        sb.append("SSO ring [sub:").append(f.getName()).append("]:\n");
+                        for (String line : text.split("\n")) {
+                            if (!line.trim().isEmpty()) sb.append("  ").append(line).append('\n');
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return sb.toString();
+    }
+
+    private static boolean nonZero(Object v) {
+        if (v == null) return false;
+        if (v instanceof Number) return ((Number) v).longValue() != 0L;
+        if (v instanceof Boolean) return (Boolean) v;
+        try { return Long.parseLong(String.valueOf(v)) != 0L; } catch (Throwable ignored) { return false; }
+    }
+
+    private static boolean nonEmpty(Object v) {
+        return v != null && !String.valueOf(v).trim().isEmpty();
+    }
+
+    private static String hexHead(byte[] b, int max) {
+        if (b == null) return "";
+        int n = Math.min(b.length, max);
+        StringBuilder sb = new StringBuilder(n * 2);
+        for (int i = 0; i < n; i++) {
+            int v = b[i] & 0xff;
+            if (v < 16) sb.append('0');
+            sb.append(Integer.toHexString(v));
+        }
+        if (b.length > max) sb.append("...");
         return sb.toString();
     }
 
@@ -547,6 +677,21 @@ public final class KickCapture {
     public static void captureIntentIfKick(String source, Intent it) {
         try {
             if (!isKickIntent(it)) return;
+            String action = it.getAction();
+            String msg = null, reason = null, pageAction = null;
+            Bundle ex = it.getExtras();
+            if (ex != null) {
+                try { msg = ex.getString("msg"); } catch (Throwable ignored) {}
+                try { reason = ex.getString("reason"); } catch (Throwable ignored) {}
+                try { pageAction = ex.getString("login_page_action"); } catch (Throwable ignored) {}
+            }
+            String key = action + "|" + pageAction + "|" + reason + "|" + msg;
+            long now = System.currentTimeMillis();
+            synchronized (KickCapture.class) {
+                if (key.equals(lastIntentKey) && now - lastIntentAt < 10000L) return;
+                lastIntentKey = key;
+                lastIntentAt = now;
+            }
             String body = "source=" + source + "\nstack:\n" + captureStack()
                     + "intent:\n" + dumpIntent(it);
             captureKickEvent("KICK_INTENT", body, null, null, true);

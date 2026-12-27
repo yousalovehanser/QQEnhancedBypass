@@ -122,7 +122,10 @@ public final class KickRawCaptureHook {
                             Object from = fromTo ? p.args[0] : p.args[1];
                             Object to = fromTo ? p.args[1] : p.args[0];
                             String cmd = KickCapture.getServiceCmd(from);
-                            if (!KickCapture.isForceOfflineCommand(cmd)) return;
+                            if (!KickCapture.isForceOfflineCommand(cmd)) {
+                                KickCapture.recordSsoResponse("msf.core.t." + m.getName(), to, from);
+                                return;
+                            }
                             if (isDuplicate("msf.t:" + System.identityHashCode(from))) return;
                             byte[] raw = KickCapture.getWupBuffer(from);
                             String body = "handler=" + clsName + "." + m.getName()
@@ -164,7 +167,10 @@ public final class KickRawCaptureHook {
                             Object to = p.args[0];
                             Object from = p.args[1];
                             String cmd = KickCapture.getServiceCmd(from);
-                            if (!KickCapture.isForceOfflineCommand(cmd)) return;
+                            if (!KickCapture.isForceOfflineCommand(cmd)) {
+                                KickCapture.recordSsoResponse(clsName + ".e", to, from);
+                                return;
+                            }
                             byte[] raw = KickCapture.getWupBuffer(from);
                             String body = "handler=" + clsName + ".e(ToServiceMsg,FromServiceMsg)\nfrom:\n"
                                     + KickCapture.describeFromServiceMsg(from)
