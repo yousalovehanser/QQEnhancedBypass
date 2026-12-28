@@ -17,6 +17,7 @@
 #include <string>
 #include <set>
 #include <pthread.h>
+#include <limits.h>
 
 namespace hook_libc {
 
@@ -483,7 +484,23 @@ static ssize_t fake_readlink(const char* path, char* buf, size_t bufsiz) {
         memcpy(buf, fake_path, len);
         return (ssize_t)len;
     }
-    return BYTEHOOK_CALL_PREV(fake_readlink, path, buf, bufsiz);
+    ssize_t ret = BYTEHOOK_CALL_PREV(fake_readlink, path, buf, bufsiz);
+    if (ret > 0 && buf && bufsiz > 1) {
+        // 1.0.57: /proc/self/fd/* and map_files links may point at
+        // .../cache/lspatch/<module>.apk or base.apk!/assets/lspatch/...
+        size_t n = (size_t)ret;
+        if (n >= bufsiz) n = bufsiz - 1;
+        char tmp[PATH_MAX + 1];
+        if (n > PATH_MAX) n = PATH_MAX;
+        memcpy(tmp, buf, n);
+        tmp[n] = 0;
+        if (line_has_blacklist(tmp)) {
+            diag_record("proc", "hidden readlink: %.120s", tmp);
+            errno = ENOENT;
+            return -1;
+        }
+    }
+    return ret;
 }
 
 // access 代理：隐藏可疑文件

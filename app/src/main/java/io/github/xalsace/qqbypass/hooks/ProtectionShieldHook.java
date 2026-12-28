@@ -216,6 +216,11 @@ public final class ProtectionShieldHook {
             XposedEntry.log("[shield] lspatch trace hider error: " + t);
         }
         try {
+            AppSignatureSpoofHook.install(lpparam);
+        } catch (Throwable t) {
+            XposedEntry.log("[sigspoof] hook error: " + t);
+        }
+        try {
             installReportShield(lpparam);
         } catch (Throwable t) {
             XposedEntry.log("[shield] report shield error: " + t);

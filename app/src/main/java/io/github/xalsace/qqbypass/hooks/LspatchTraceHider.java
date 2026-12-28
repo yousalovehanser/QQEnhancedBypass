@@ -3,6 +3,7 @@ package io.github.xalsace.qqbypass.hooks;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -73,6 +74,7 @@ public final class LspatchTraceHider {
         fileHooks += hookFileList("list");
         fileHooks += hookFileList("listFiles");
         int assetHooks = hookAssetList();
+        int zipHooks = hookZipFile();
         int memoryHooks = 0;
         try {
             memoryHooks = hookMemoryTraceHiding();
@@ -81,6 +83,7 @@ public final class LspatchTraceHider {
         }
         XposedEntry.log("[shield] lspatch trace hider installed: fileHooks=" + fileHooks
                 + " assetListHooks=" + assetHooks
+                + " zipHooks=" + zipHooks
                 + " memoryHooks=" + memoryHooks
                 + " bases=" + hostBases.size());
     }
@@ -302,6 +305,69 @@ public final class LspatchTraceHider {
             }
         } catch (Throwable t) {
             XposedEntry.log("[shield] trace hider hook File." + methodName + " failed: " + t);
+        }
+        return count;
+    }
+
+    private static boolean isSensitiveZipName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.ROOT).replace('\\', '/');
+        return lower.contains("lspatch") || lower.contains("assets/lspatch")
+                || lower.contains("xposed") || lower.contains("qqbypass")
+                || lower.contains("qqeb");
+    }
+
+    private static int hookZipFile() {
+        int count = 0;
+        try {
+            Class<?> zf = Class.forName("java.util.zip.ZipFile");
+            try {
+                Method getEntry = zf.getDeclaredMethod("getEntry", String.class);
+                XposedBridge.hookMethod(getEntry, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (isTrustedCaller()) return;
+                        String name = (param.args != null && param.args.length > 0
+                                && param.args[0] instanceof String) ? (String) param.args[0] : null;
+                        if (isSensitiveZipName(name)) {
+                            param.setResult(null);
+                            logHidden("ZipFile.getEntry", name);
+                        }
+                    }
+                });
+                count++;
+            } catch (Throwable t) {
+                XposedEntry.log("[shield] hook ZipFile.getEntry failed: " + t);
+            }
+            try {
+                Method entries = zf.getDeclaredMethod("entries");
+                XposedBridge.hookMethod(entries, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (isTrustedCaller()) return;
+                        Object res = param.getResult();
+                        if (!(res instanceof Enumeration)) return;
+                        final Enumeration<?> inner = (Enumeration<?>) res;
+                        param.setResult(new Enumeration<Object>() {
+                            @Override public boolean hasMoreElements() { return inner.hasMoreElements(); }
+                            @Override public Object nextElement() {
+                                Object o = inner.nextElement();
+                                while (o instanceof java.util.zip.ZipEntry
+                                        && isSensitiveZipName(((java.util.zip.ZipEntry) o).getName())) {
+                                    logHidden("ZipFile.entries", ((java.util.zip.ZipEntry) o).getName());
+                                    o = inner.hasMoreElements() ? inner.nextElement() : null;
+                                }
+                                return o;
+                            }
+                        });
+                    }
+                });
+                count++;
+            } catch (Throwable t) {
+                XposedEntry.log("[shield] hook ZipFile.entries failed: " + t);
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] hook ZipFile failed: " + t);
         }
         return count;
     }

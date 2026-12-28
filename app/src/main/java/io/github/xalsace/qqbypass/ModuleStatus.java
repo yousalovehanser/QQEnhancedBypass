@@ -740,6 +740,7 @@ public final class ModuleStatus {
                 .append(", Native=").append(HookConfig.isNativeSecurityHooksActive() ? "开" : "关")
                 .append(", Turing=").append(HookConfig.isTuringHooksActive() ? "开" : "关").append("）\n");
         sb.append("上报拦截：").append(HookConfig.ENABLE_REPORT_BLOCK ? "已开启" : "已关闭").append('\n');
+        sb.append("LSPatch 加固：官方签名伪装 + Zip/Asset 过滤 + Native dl/readlink 过滤\n");
         sb.append("设备指纹修改：").append(HookConfig.ENABLE_FINGERPRINT_SPOOF ? "已开启" : "已关闭").append('\n');
         sb.append("机型校准：").append(HookConfig.ENABLE_MODEL_SPOOF ? "已开启" : "已关闭");
         if (HookConfig.ENABLE_MODEL_SPOOF) {
