@@ -116,22 +116,28 @@ public class QQ950PatchHook {
 
     /**
      * The other two client-side "kick back to login" paths reported in Issue #2:
-     *  - com.tencent.mobileqq.login.ntlogin.ao.f(int, String): NTLoginTicketManager
-     *    refresh failure (error codes 140022014/15/16 or refreshMethodNeedKick).
+     *  - NTLoginTicketManager.f(int, String): refresh failure (error codes
+     *    140022014/15/16 or refreshMethodNeedKick). Class is obfuscated:
+     *    9.3.50 -> com.tencent.mobileqq.login.ntlogin.ao
+     *    9.2.66 -> com.tencent.mobileqq.login.ntlogin.ah (ao is a dialog Activity)
      *  - com.tencent.mobileqq.login.api.impl.UidServiceImpl.kickToLoginPage():
      *    startRequestUid failure fallback.
      * Both are hooked for observation only (not blocked) to avoid leaving the
      * login state inconsistent; only void overloads are hooked.
      */
     private static void hookLoginKickFallbacks() {
-        final String aoCls = "com.tencent.mobileqq.login.ntlogin.ao";
-        Class<?> ao = XposedHelpers.findClassIfExists(aoCls, HookConfig.getClassLoader());
-        if (ao == null) {
-            XposedEntry.log("[QQ950] ntlogin.ao not present, skip ticket-kick hook");
-            UnifiedHookCoordinator.recordMetric("qq950.ntlogin", -1);
-        } else {
+        final String[] ticketClasses = {
+                "com.tencent.mobileqq.login.ntlogin.ao",
+                "com.tencent.mobileqq.login.ntlogin.ah"
+        };
+        boolean anyClass = false;
+        int ticketHooked = 0;
+        for (final String ticketCls : ticketClasses) {
+            Class<?> ticket = XposedHelpers.findClassIfExists(ticketCls, HookConfig.getClassLoader());
+            if (ticket == null) continue;
+            anyClass = true;
             int hooked = 0;
-            for (Method m : ao.getDeclaredMethods()) {
+            for (final Method m : ticket.getDeclaredMethods()) {
                 if (!"f".equals(m.getName())) continue;
                 if (m.getReturnType() != void.class) continue;
                 Class<?>[] pts = m.getParameterTypes();
@@ -139,22 +145,28 @@ public class QQ950PatchHook {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
-                        Object err = p.args.length > 1 ? p.args[1] : null;
+                        Object errCode = p.args.length > 0 ? p.args[0] : null;
+                        Object errMsg = p.args.length > 1 ? p.args[1] : null;
                         // Observe only: blocking this path may leave UID/ticket state
                         // inconsistent and cause downstream crashes. Keep logging so
                         // the actual kick channel is visible in the status export.
-                        XposedEntry.log("[QQ950] observed ntlogin ticket kick: err="
-                                + (err == null ? "(null)" : err) + " args=" + describeArgs(p.args)
-                                + " caller=" + callerHint());
+                        XposedEntry.log("[QQ950] observed " + ticketCls + " ticket kick: code="
+                                + errCode + " msg=" + errMsg + " caller=" + callerHint());
                     }
                 });
                 hooked++;
-                XposedEntry.log("[QQ950] hooked ntlogin ticket kick: f(int, String)");
+                XposedEntry.log("[QQ950] hooked ntlogin ticket kick: " + ticketCls + ".f(int, String)");
             }
             if (hooked == 0) {
-                XposedEntry.log("[QQ950] no void f(int, String) in ntlogin.ao");
+                XposedEntry.log("[QQ950] no void f(int, String) in " + ticketCls);
             }
-            UnifiedHookCoordinator.recordMetric("qq950.ntlogin", hooked);
+            ticketHooked += hooked;
+        }
+        if (!anyClass) {
+            XposedEntry.log("[QQ950] ntlogin.ao/ah not present, skip ticket-kick hook");
+            UnifiedHookCoordinator.recordMetric("qq950.ntlogin", -1);
+        } else {
+            UnifiedHookCoordinator.recordMetric("qq950.ntlogin", ticketHooked);
         }
 
         final String uidCls = "com.tencent.mobileqq.login.api.impl.UidServiceImpl";

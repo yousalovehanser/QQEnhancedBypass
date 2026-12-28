@@ -88,6 +88,8 @@ public class HookConfig {
 
     // Active mode for this process (resolved in init, immutable after startup).
     private static volatile String activeMode = MODE_HYBRID;
+    // Detected QQ host profile: "9.2.66", "9.3.50" or "unknown".
+    private static volatile String hostProfile = "unknown";
 
     // Real device model captured at process start, before any model hook runs.
     private static volatile String realDeviceModel = null;
@@ -149,6 +151,7 @@ public class HookConfig {
     public static void init(XC_LoadPackage.LoadPackageParam lpparam) {
         loadPackageParam = lpparam;
         classLoader = lpparam.classLoader;
+        hostProfile = detectHostProfile();
 
         // Must run before any module hook (including QFun if present), so the
         // captured values are the phone's real Build identity.
@@ -165,6 +168,32 @@ public class HookConfig {
         ENABLE_TURING_HOOKS = readFlagDefaultTrue(hostFile(lpparam, SECURITY_TURING_FILE));
         ENABLE_REPORT_BLOCK = readFlagDefaultTrue(hostFile(lpparam, REPORT_BLOCK_FILE));
         loadFingerprintValues(hostFingerprintValuesFile(lpparam));
+    }
+
+    /**
+     * Detect which QQ host generation we are running in by stable class markers:
+     *  - 9.3.50: com.tencent.mobileqq.msf.core.security.a (SSO sign helper)
+     *  - 9.2.66: com.tencent.mobileqq.msf.core.c0.a     (renamed SSO sign helper)
+     */
+    private static String detectHostProfile() {
+        try {
+            boolean has9350 = XposedHelpers.findClassIfExists(
+                    "com.tencent.mobileqq.msf.core.security.a", classLoader) != null;
+            boolean has9266 = XposedHelpers.findClassIfExists(
+                    "com.tencent.mobileqq.msf.core.c0.a", classLoader) != null;
+            if (has9266 && !has9350) return "9.2.66";
+            if (has9350 && !has9266) return "9.3.50";
+        } catch (Throwable ignored) {
+        }
+        return "unknown";
+    }
+
+    public static String getHostProfileLabel() {
+        return hostProfile;
+    }
+
+    public static boolean isQQ9266Host() {
+        return "9.2.66".equals(hostProfile);
     }
 
     private static void captureRealDeviceValues() {
@@ -235,18 +264,18 @@ public class HookConfig {
     public static String getModeDescription(String mode) {
         String m = normalizeMode(mode);
         if (MODE_DYNAMIC.equals(m)) {
-            return "仅使用 DexKit 动态发现，不启用 9.3.50 定点 Hook";
+            return "仅使用 DexKit 动态发现，不启用定点 Hook";
         }
         if (MODE_QQ950.equals(m)) {
-            return "仅使用 9.3.50 定点 Hook；DexKit 动态发现关闭（通用 Hook 始终启用）";
+            return "仅使用 9.x 定点 Hook（9.3.50 / 9.2.66 自动识别）；DexKit 动态发现关闭（通用 Hook 始终启用）";
         }
-        return "DexKit 动态发现 + 9.3.50 定点 Hook（AUTO 默认，按需各自命中）";
+        return "DexKit 动态发现 + 9.x 定点 Hook（9.3.50 / 9.2.66 自动识别，AUTO 默认）";
     }
 
     public static String labelFor(String mode) {
         String m = normalizeMode(mode);
         if (MODE_DYNAMIC.equals(m)) return "动态模式";
-        if (MODE_QQ950.equals(m)) return "9.3.50 定点模式";
+        if (MODE_QQ950.equals(m)) return "9.x 定点模式";
         return "混合模式";
     }
 

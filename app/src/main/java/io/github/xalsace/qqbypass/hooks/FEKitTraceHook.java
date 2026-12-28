@@ -337,70 +337,88 @@ public final class FEKitTraceHook {
         XposedEntry.log("[FEKIT-TRACE] QQSecuritySign hooks installed: " + hooked[0]);
     }
 
-    // ==================== msf.core.security.a ====================
+    // ==================== msf.core.security.a (9.3.50) / msf.core.c0.a (9.2.66) ====================
 
     private static void hookMsfSecurity(ClassLoader cl) {
-        Class<?> cls = XposedHelpers.findClassIfExists(
-                "com.tencent.mobileqq.msf.core.security.a", cl);
-        if (cls == null) {
-            XposedEntry.log("[FEKIT-TRACE] msf.core.security.a not found");
-            return;
-        }
-        int[] hooked = {0};
-        for (final Method m : cls.getDeclaredMethods()) {
-            if (!m.getName().equals("a")) continue;
-            Class<?>[] pt = m.getParameterTypes();
-            // a(ToServiceMsg, String) -> SignResult
-            if (pt.length == 2 && pt[1] == String.class
-                    && m.getReturnType().getName().contains("SignResult")) {
-                try {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam p) {
-                            String cmd = p.args[1] == null ? "null" : clip(p.args[1], 60);
-                            Object r = p.getResult();
-                            if (KickCapture.isForceOfflineCommand(cmd)) {
-                                KickCapture.captureKickEvent("MSF_SEC_A",
-                                        "msf.sec.a cmd=" + cmd + " " + signResultSummary(r)
-                                                + "\nto:\n"
-                                                + KickCapture.describeToServiceMsg(
-                                                        p.args.length > 0 ? p.args[0] : null)
-                                                + "caller:\n" + KickCapture.captureStack(),
-                                        KickCapture.getWupBuffer(p.args.length > 0 ? p.args[0] : null),
-                                        "to_" + cmd, true);
+        // QQ 9.3.50 keeps the MSF SSO-sign helper at msf.core.security.a;
+        // QQ 9.2.66 obfuscates it to msf.core.c0.a with the same method shapes
+        // a(ToServiceMsg,String) -> SignResult and a(String,long,long) void.
+        final String[] candidates = {
+                "com.tencent.mobileqq.msf.core.security.a",
+                "com.tencent.mobileqq.msf.core.c0.a"
+        };
+        boolean foundAny = false;
+        int totalHooked = 0;
+        for (final String clsName : candidates) {
+            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (cls == null) continue;
+            foundAny = true;
+            final String shortName = clsName.substring(clsName.lastIndexOf('.') + 1);
+            int[] hooked = {0};
+            for (final Method m : cls.getDeclaredMethods()) {
+                if (!m.getName().equals("a")) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                // a(ToServiceMsg, String) -> SignResult
+                if (pt.length == 2 && pt[1] == String.class
+                        && m.getReturnType().getName().contains("SignResult")) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam p) {
+                                String cmd = p.args[1] == null ? "null" : clip(p.args[1], 60);
+                                Object r = p.getResult();
+                                if (KickCapture.isForceOfflineCommand(cmd)) {
+                                    KickCapture.captureKickEvent("MSF_SEC_A",
+                                            "msf.sec." + shortName + " cmd=" + cmd + " "
+                                                    + signResultSummary(r)
+                                                    + "\nto:\n"
+                                                    + KickCapture.describeToServiceMsg(
+                                                            p.args.length > 0 ? p.args[0] : null)
+                                                    + "caller:\n" + KickCapture.captureStack(),
+                                            KickCapture.getWupBuffer(p.args.length > 0 ? p.args[0] : null),
+                                            "to_" + cmd, true);
+                                }
+                                throttled("msf.sec:" + shortName + ":" + cmd,
+                                        "[FEKIT-TRACE] msf.sec." + shortName + " cmd=" + cmd + " "
+                                                + signResultSummary(r));
                             }
-                            throttled("msf.sec:" + cmd,
-                                    "[FEKIT-TRACE] msf.sec.a cmd=" + cmd + " "
-                                            + signResultSummary(r));
-                        }
-                    });
-                    hooked[0]++;
-                } catch (Throwable t) {
-                    XposedEntry.log("[FEKIT-TRACE] msf.sec hook fail: " + t);
+                        });
+                        hooked[0]++;
+                    } catch (Throwable t) {
+                        XposedEntry.log("[FEKIT-TRACE] msf.sec(" + clsName + ") hook fail: " + t);
+                    }
                 }
             }
-        }
-        // also log a(String,long,long) sec error callback
-        for (final Method m : cls.getDeclaredMethods()) {
-            if (!m.getName().equals("a")) continue;
-            Class<?>[] pt = m.getParameterTypes();
-            if (pt.length == 3 && pt[0] == String.class && pt[1] == long.class && pt[2] == long.class) {
-                try {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam p) {
-                            throttled("msf.secerr:" + clip(p.args[0], 40),
-                                    "[FEKIT-TRACE] msf.sec.onSecError args="
-                                            + clip(java.util.Arrays.toString(p.args), 90));
-                        }
-                    });
-                    hooked[0]++;
-                } catch (Throwable t) {
-                    XposedEntry.log("[FEKIT-TRACE] msf.secerr hook fail: " + t);
+            // also log a(String,long,long) sec error callback
+            for (final Method m : cls.getDeclaredMethods()) {
+                if (!m.getName().equals("a")) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 3 && pt[0] == String.class
+                        && pt[1] == long.class && pt[2] == long.class) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam p) {
+                                throttled("msf.secerr:" + shortName + ":" + clip(p.args[0], 40),
+                                        "[FEKIT-TRACE] msf.sec." + shortName + ".onSecError args="
+                                                + clip(java.util.Arrays.toString(p.args), 90));
+                            }
+                        });
+                        hooked[0]++;
+                    } catch (Throwable t) {
+                        XposedEntry.log("[FEKIT-TRACE] msf.secerr(" + clsName + ") hook fail: " + t);
+                    }
                 }
             }
+            XposedEntry.log("[FEKIT-TRACE] msf.security hooks installed ("
+                    + clsName + "): " + hooked[0]);
+            totalHooked += hooked[0];
         }
-        XposedEntry.log("[FEKIT-TRACE] msf.security hooks installed: " + hooked[0]);
+        if (!foundAny) {
+            XposedEntry.log("[FEKIT-TRACE] msf.core.security.a / msf.core.c0.a not found");
+        } else {
+            XposedEntry.log("[FEKIT-TRACE] msf.security total hooks: " + totalHooked);
+        }
     }
 
     // ==================== TuringFD wrapper ====================

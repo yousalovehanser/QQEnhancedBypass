@@ -352,10 +352,16 @@ public final class KickRawCaptureHook {
                 }
             }
         }
-        final String aoClsName = "com.tencent.mobileqq.login.ntlogin.ao";
-        Class<?> ao = XposedHelpers.findClassIfExists(aoClsName, cl);
-        if (ao != null) {
-            for (final Method m : ao.getDeclaredMethods()) {
+        // 9.3.50: com.tencent.mobileqq.login.ntlogin.ao (NTLoginTicketManager)
+        // 9.2.66: com.tencent.mobileqq.login.ntlogin.ah (ao became a dialog Activity)
+        final String[] ticketClasses = {
+                "com.tencent.mobileqq.login.ntlogin.ao",
+                "com.tencent.mobileqq.login.ntlogin.ah"
+        };
+        for (final String ticketClsName : ticketClasses) {
+            Class<?> ticket = XposedHelpers.findClassIfExists(ticketClsName, cl);
+            if (ticket == null) continue;
+            for (final Method m : ticket.getDeclaredMethods()) {
                 if (!"f".equals(m.getName()) || m.getReturnType() != void.class) continue;
                 Class<?>[] pts = m.getParameterTypes();
                 if (pts.length != 2 || pts[0] != int.class || pts[1] != String.class) continue;
@@ -364,7 +370,7 @@ public final class KickRawCaptureHook {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam p) {
                             try {
-                                String body = "handler=" + aoClsName + ".f(int,String)\n"
+                                String body = "handler=" + ticketClsName + ".f(int,String)\n"
                                         + "args:\n" + KickCapture.dumpArgs(p.args)
                                         + "caller:\n" + KickCapture.captureStack();
                                 KickCapture.captureKickEvent("NT_TICKET_KICK", body,
@@ -374,7 +380,7 @@ public final class KickRawCaptureHook {
                     });
                     n++;
                 } catch (Throwable t) {
-                    XposedEntry.log(TAG + " hook ntlogin.ao.f failed: " + t);
+                    XposedEntry.log(TAG + " hook " + ticketClsName + ".f failed: " + t);
                 }
             }
         }

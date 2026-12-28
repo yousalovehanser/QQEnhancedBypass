@@ -382,7 +382,7 @@ public final class StatusUi {
         row.addView(smallButton("混合", new View.OnClickListener() {
             @Override public void onClick(View v) { selectMode(HookConfig.MODE_HYBRID); }
         }));
-        row.addView(smallButton("9.3.50", new View.OnClickListener() {
+        row.addView(smallButton("9.x 定点", new View.OnClickListener() {
             @Override public void onClick(View v) { selectMode(HookConfig.MODE_QQ950); }
         }));
         root.addView(row);

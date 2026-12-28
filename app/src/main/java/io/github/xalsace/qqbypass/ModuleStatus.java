@@ -731,6 +731,8 @@ public final class ModuleStatus {
         sb.append("模块入口：").append(loaded ? "已加载" : "未加载").append('\n');
         sb.append("策略模式：").append(HookConfig.getActiveModeLabel())
                 .append("（").append(HookConfig.getActiveMode()).append("）\n");
+        sb.append("宿主版本适配：").append(HookConfig.getHostProfileLabel())
+                .append("（9.3.50 / 9.2.66 自动选择定点 Hook）\n");
         try {
             sb.append("隐藏包开关：").append(ProtectionShieldHook.isHidePackagesActive() ? "开启" : "关闭")
                     .append(" / 自动发现内嵌模块：").append(ProtectionShieldHook.getAutoHiddenModulesCount()).append('\n');

@@ -53,6 +53,7 @@ public class XposedEntry implements IXposedHookLoadPackage {
         try { ReportCapture.init(earlyDataDir, lpparam.processName); } catch (Throwable ignored) {}
         installContextAttachHook(lpparam);
 
+        log("Host profile: QQ " + HookConfig.getHostProfileLabel());
         log("Hook mode: " + HookConfig.getActiveModeLabel()
                 + " [" + HookConfig.getActiveMode() + "]"
                 + " (dynamic=" + HookConfig.isDynamicEnabled()
