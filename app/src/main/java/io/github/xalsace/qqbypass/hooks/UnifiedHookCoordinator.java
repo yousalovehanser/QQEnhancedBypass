@@ -54,8 +54,8 @@ public class UnifiedHookCoordinator {
         // Check Native layer availability
         nativeLayerAvailable = NativeBypass.isLibraryLoaded();
 
-        if (!HookConfig.ENABLE_SECURITY_HOOKS) {
-            XposedEntry.log("Security chain hooks OFF - skip native FEKit/QSec/Turing hooks");
+        if (!HookConfig.isNativeSecurityHooksActive()) {
+            XposedEntry.log("Native security hooks OFF - skip native FEKit/QSec/Turing hooks");
         } else if (nativeLayerAvailable) {
             XposedEntry.log("Native layer available - hooks installing asynchronously");
             initNativeIntegration();

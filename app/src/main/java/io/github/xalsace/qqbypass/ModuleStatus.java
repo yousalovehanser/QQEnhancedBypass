@@ -735,7 +735,10 @@ public final class ModuleStatus {
             sb.append("隐藏包开关：").append(ProtectionShieldHook.isHidePackagesActive() ? "开启" : "关闭")
                     .append(" / 自动发现内嵌模块：").append(ProtectionShieldHook.getAutoHiddenModulesCount()).append('\n');
         } catch (Throwable ignored) {}
-        sb.append("安全链路 Hook：").append(HookConfig.ENABLE_SECURITY_HOOKS ? "已开启" : "已关闭").append('\n');
+        sb.append("安全链路 Hook：").append(HookConfig.ENABLE_SECURITY_HOOKS ? "已开启" : "已关闭")
+                .append("（FEKit Java=").append(HookConfig.isFekitHooksActive() ? "开" : "关")
+                .append(", Native=").append(HookConfig.isNativeSecurityHooksActive() ? "开" : "关")
+                .append(", Turing=").append(HookConfig.isTuringHooksActive() ? "开" : "关").append("）\n");
         sb.append("上报拦截：").append(HookConfig.ENABLE_REPORT_BLOCK ? "已开启" : "已关闭").append('\n');
         sb.append("设备指纹修改：").append(HookConfig.ENABLE_FINGERPRINT_SPOOF ? "已开启" : "已关闭").append('\n');
         sb.append("机型校准：").append(HookConfig.ENABLE_MODEL_SPOOF ? "已开启" : "已关闭");

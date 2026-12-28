@@ -50,12 +50,12 @@ public class QQ950PatchHook {
 
         // Turing switches/risk/DID are part of the security chain; can be
         // disabled together for SsoInfoSync w21 isolation.
-        if (HookConfig.ENABLE_SECURITY_HOOKS) {
+        if (HookConfig.isTuringHooksActive()) {
             hookTuringWrapper();
             hookTuringRiskDetect();
             hookTuringDID();
         } else {
-            XposedEntry.log("[QQ950] security hooks OFF - skip TuringWrapper/TuringRiskDetect/TuringDID");
+            XposedEntry.log("[QQ950] Turing hooks OFF - skip TuringWrapper/TuringRiskDetect/TuringDID");
         }
     }
 

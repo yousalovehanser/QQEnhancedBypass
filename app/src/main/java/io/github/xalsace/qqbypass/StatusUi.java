@@ -422,13 +422,20 @@ public final class StatusUi {
         LinearLayout secRow = new LinearLayout(context);
         secRow.setOrientation(LinearLayout.HORIZONTAL);
         secRow.setPadding(0, dp(4), 0, dp(2));
-        secRow.addView(smallButton("关闭安全链路 Hook", new View.OnClickListener() {
-            @Override public void onClick(View v) { setDiagnosticSwitch(true, false); }
+        secRow.addView(smallButton("总关闭", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(0, false); }
         }));
-        secRow.addView(smallButton("开启安全链路 Hook", new View.OnClickListener() {
-            @Override public void onClick(View v) { setDiagnosticSwitch(true, true); }
+        secRow.addView(smallButton("总开启", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(0, true); }
         }));
         root.addView(secRow);
+
+        addSubSwitch(root, "· FEKit / QQSecuritySign Java Hook", "该组 Hook", HookConfig.isFekitHooksActive(),
+                HookConfig.readSavedFekitHooks(context), 1);
+        addSubSwitch(root, "· Native 安全 Hook（FEKit/QSec/Turing/proc）", "该组 Hook", HookConfig.isNativeSecurityHooksActive(),
+                HookConfig.readSavedNativeSecurityHooks(context), 2);
+        addSubSwitch(root, "· Turing Hook（开关/风控/DID）", "该组 Hook", HookConfig.isTuringHooksActive(),
+                HookConfig.readSavedTuringHooks(context), 3);
 
         statusRow(root, "上报拦截", "当前生效：" + (rptActive ? "已开启" : "已关闭")
                 + "（关闭后仅记录不拦截）");
@@ -439,10 +446,10 @@ public final class StatusUi {
         rptRow.setOrientation(LinearLayout.HORIZONTAL);
         rptRow.setPadding(0, dp(4), 0, dp(2));
         rptRow.addView(smallButton("关闭上报拦截", new View.OnClickListener() {
-            @Override public void onClick(View v) { setDiagnosticSwitch(false, false); }
+            @Override public void onClick(View v) { setDiagnosticSwitch(4, false); }
         }));
         rptRow.addView(smallButton("开启上报拦截", new View.OnClickListener() {
-            @Override public void onClick(View v) { setDiagnosticSwitch(false, true); }
+            @Override public void onClick(View v) { setDiagnosticSwitch(4, true); }
         }));
         root.addView(rptRow);
 
@@ -455,15 +462,35 @@ public final class StatusUi {
         root.addView(hint);
     }
 
-    private void setDiagnosticSwitch(boolean securityHooks, boolean enabled) {
-        boolean ok = securityHooks
-                ? HookConfig.saveSecurityHooks(context, enabled)
-                : HookConfig.saveReportBlock(context, enabled);
+    private void addSubSwitch(LinearLayout root, String title, String activeLabel, boolean active, boolean saved, final int which) {
+        statusRow(root, title, "当前生效：" + (active ? "已开启" : "已关闭"));
+        if (active != saved) {
+            statusRow(root, "待生效（重启 QQ 后）", "该组：" + (saved ? "开启" : "关闭"));
+        }
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(2), 0, dp(4));
+        row.addView(smallButton("关闭", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(which, false); }
+        }));
+        row.addView(smallButton("开启", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(which, true); }
+        }));
+        root.addView(row);
+    }
+
+    private void setDiagnosticSwitch(int which, boolean enabled) {
+        boolean ok;
+        String label;
+        if (which == 0) { ok = HookConfig.saveSecurityHooks(context, enabled); label = "安全链路 Hook 总开关"; }
+        else if (which == 1) { ok = HookConfig.saveFekitHooks(context, enabled); label = "FEKit/QQSecuritySign Java Hook"; }
+        else if (which == 2) { ok = HookConfig.saveNativeSecurityHooks(context, enabled); label = "Native 安全 Hook"; }
+        else if (which == 3) { ok = HookConfig.saveTuringHooks(context, enabled); label = "Turing Hook"; }
+        else { ok = HookConfig.saveReportBlock(context, enabled); label = "上报拦截"; }
         if (!ok) {
             Toast.makeText(context, "保存诊断开关失败", Toast.LENGTH_SHORT).show();
             return;
         }
-        String label = securityHooks ? "安全链路 Hook" : "上报拦截";
         Toast.makeText(context, label + "已" + (enabled ? "开启" : "关闭")
                 + "，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
         reopen();

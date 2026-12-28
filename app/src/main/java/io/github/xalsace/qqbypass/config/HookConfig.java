@@ -34,6 +34,9 @@ public class HookConfig {
     private static final String FINGERPRINT_VALUES_FILE = "qeb_fingerprint_values.txt";
     private static final String MODEL_SPOOF_FILE = "qeb_model_spoof.txt";
     private static final String SECURITY_HOOKS_FILE = "qeb_security_hooks.txt";
+    private static final String SECURITY_FEKIT_FILE = "qeb_security_fekit.txt";
+    private static final String SECURITY_NATIVE_FILE = "qeb_security_native.txt";
+    private static final String SECURITY_TURING_FILE = "qeb_security_turing.txt";
     private static final String REPORT_BLOCK_FILE = "qeb_report_block.txt";
     // 1.0.37: hidden module / hidden package switch + custom list
     private static final String HIDE_PACKAGES_FILE = "qeb_hide_packages_enabled.txt";
@@ -64,7 +67,10 @@ public class HookConfig {
     public static boolean ENABLE_DEBUG_BYPASS = true;
     public static boolean ENABLE_DEVICE_SPOOF = true;
     public static boolean ENABLE_NETWORK_INTERCEPT = true;
-    public static boolean ENABLE_SECURITY_HOOKS = true;      // Diagnostic switch: FEKit/QQSecuritySign/QSec/Turing hooks
+    public static boolean ENABLE_SECURITY_HOOKS = true;      // Diagnostic master: FEKit/QQSecuritySign/QSec/Turing hooks
+    public static boolean ENABLE_FEKIT_HOOKS = true;         // Diagnostic: FEKitTraceHook + FEKitGuardHook (Java)
+    public static boolean ENABLE_NATIVE_SECURITY_HOOKS = true; // Diagnostic: UnifiedHookCoordinator native hooks
+    public static boolean ENABLE_TURING_HOOKS = true;        // Diagnostic: QQ950 TuringWrapper/RiskDetect/DID
     public static boolean ENABLE_REPORT_BLOCK = true;        // Diagnostic switch: intercept telemetry/report commands
     public static boolean ENABLE_RUNTIME_BYPASS = true;
     public static boolean ENABLE_QQ950_PATCH = true;        // QQ 9.3.50 detection-point completion
@@ -154,6 +160,9 @@ public class HookConfig {
         ENABLE_FINGERPRINT_SPOOF = readFlagFromFile(hostFile(lpparam, FINGERPRINT_FILE));
         ENABLE_MODEL_SPOOF = readFlagFromFile(hostFile(lpparam, MODEL_SPOOF_FILE));
         ENABLE_SECURITY_HOOKS = readFlagDefaultTrue(hostFile(lpparam, SECURITY_HOOKS_FILE));
+        ENABLE_FEKIT_HOOKS = readFlagDefaultTrue(hostFile(lpparam, SECURITY_FEKIT_FILE));
+        ENABLE_NATIVE_SECURITY_HOOKS = readFlagDefaultTrue(hostFile(lpparam, SECURITY_NATIVE_FILE));
+        ENABLE_TURING_HOOKS = readFlagDefaultTrue(hostFile(lpparam, SECURITY_TURING_FILE));
         ENABLE_REPORT_BLOCK = readFlagDefaultTrue(hostFile(lpparam, REPORT_BLOCK_FILE));
         loadFingerprintValues(hostFingerprintValuesFile(lpparam));
     }
@@ -851,6 +860,42 @@ public class HookConfig {
 
     public static boolean saveSecurityHooks(Context context, boolean enabled) {
         return writeFlag(contextFile(context, SECURITY_HOOKS_FILE), enabled);
+    }
+
+    public static boolean readSavedFekitHooks(Context context) {
+        return readFlagDefaultTrue(contextFile(context, SECURITY_FEKIT_FILE));
+    }
+
+    public static boolean saveFekitHooks(Context context, boolean enabled) {
+        return writeFlag(contextFile(context, SECURITY_FEKIT_FILE), enabled);
+    }
+
+    public static boolean readSavedNativeSecurityHooks(Context context) {
+        return readFlagDefaultTrue(contextFile(context, SECURITY_NATIVE_FILE));
+    }
+
+    public static boolean saveNativeSecurityHooks(Context context, boolean enabled) {
+        return writeFlag(contextFile(context, SECURITY_NATIVE_FILE), enabled);
+    }
+
+    public static boolean readSavedTuringHooks(Context context) {
+        return readFlagDefaultTrue(contextFile(context, SECURITY_TURING_FILE));
+    }
+
+    public static boolean saveTuringHooks(Context context, boolean enabled) {
+        return writeFlag(contextFile(context, SECURITY_TURING_FILE), enabled);
+    }
+
+    public static boolean isFekitHooksActive() {
+        return ENABLE_SECURITY_HOOKS && ENABLE_FEKIT_HOOKS;
+    }
+
+    public static boolean isNativeSecurityHooksActive() {
+        return ENABLE_SECURITY_HOOKS && ENABLE_NATIVE_SECURITY_HOOKS;
+    }
+
+    public static boolean isTuringHooksActive() {
+        return ENABLE_SECURITY_HOOKS && ENABLE_TURING_HOOKS;
     }
 
     public static boolean readSavedReportBlock(Context context) {
