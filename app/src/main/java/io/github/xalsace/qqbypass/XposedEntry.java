@@ -57,6 +57,8 @@ public class XposedEntry implements IXposedHookLoadPackage {
                 + " [" + HookConfig.getActiveMode() + "]"
                 + " (dynamic=" + HookConfig.isDynamicEnabled()
                 + ", qq950=" + HookConfig.isQQ950Enabled() + ")");
+        log("Security chain hooks: " + (HookConfig.ENABLE_SECURITY_HOOKS ? "ON" : "OFF")
+                + ", report block: " + (HookConfig.ENABLE_REPORT_BLOCK ? "ON" : "OFF"));
 
         // Opt-in model calibration/spoof with its own switch. Applied before the
         // fingerprint hooks so Build/SystemProperties/Pandora/UA/native all agree.
@@ -120,20 +122,26 @@ public class XposedEntry implements IXposedHookLoadPackage {
             }
         }
 
-        // 1.0.34: FEKit / QSec / sign hooks must run in ALL processes too.
-        // The SSO signature path (msf.core.security.a -> QSec/QQSecuritySign)
-        // lives in the :MSF subprocess; main-only tracing missed it completely.
-        try {
-            FEKitTraceHook.hook(lpparam);
-        } catch (Throwable t) {
-            log("FEKitTraceHook error: " + t.getMessage());
-        }
-        // 1.0.34: neutralize FEKit hot-update (SoLoader) so QQ keeps using the
-        // APK's bundled libfekit.so that our native hooks actually cover.
-        try {
-            FEKitGuardHook.hook(lpparam);
-        } catch (Throwable t) {
-            log("FEKitGuardHook error: " + t.getMessage());
+        // 1.0.55 diagnostic switch: security-chain hooks (FEKit / QQSecuritySign /
+        // QSec / Turing) can be disabled together to isolate SsoInfoSync w21.
+        if (HookConfig.ENABLE_SECURITY_HOOKS) {
+            // 1.0.34: FEKit / QSec / sign hooks must run in ALL processes too.
+            // The SSO signature path (msf.core.security.a -> QSec/QQSecuritySign)
+            // lives in the :MSF subprocess; main-only tracing missed it completely.
+            try {
+                FEKitTraceHook.hook(lpparam);
+            } catch (Throwable t) {
+                log("FEKitTraceHook error: " + t.getMessage());
+            }
+            // 1.0.34: neutralize FEKit hot-update (SoLoader) so QQ keeps using the
+            // APK's bundled libfekit.so that our native hooks actually cover.
+            try {
+                FEKitGuardHook.hook(lpparam);
+            } catch (Throwable t) {
+                log("FEKitGuardHook error: " + t.getMessage());
+            }
+        } else {
+            log("Security chain hooks OFF: skip FEKitTraceHook/FEKitGuardHook");
         }
 
         // 1.0.35: absorb the tablet/fuwh-time Java protection into QEB:

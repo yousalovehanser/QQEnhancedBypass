@@ -37,16 +37,26 @@ public class QQ950PatchHook {
 
         XposedEntry.log("Initializing QQ 9.3.50 detection-point patch");
 
-        // Tier 1: void-return, crash-safe backstops (kick + telemetry + switches)
+        // Tier 1: void-return, crash-safe backstops (kick stays on for diagnostics)
         hookKickBackstop();
         hookLoginKickFallbacks();
-        hookMsfTelemetry();
-        hookTuringWrapper();
-        hookChannelReport();
 
-        // Tier 2: object-return risk-detection blocks (type-safe, NPE-caveat)
-        hookTuringRiskDetect();
-        hookTuringDID();
+        if (HookConfig.ENABLE_REPORT_BLOCK) {
+            hookMsfTelemetry();
+            hookChannelReport();
+        } else {
+            XposedEntry.log("[QQ950] report block OFF - skip MSF/channel telemetry blocks");
+        }
+
+        // Turing switches/risk/DID are part of the security chain; can be
+        // disabled together for SsoInfoSync w21 isolation.
+        if (HookConfig.ENABLE_SECURITY_HOOKS) {
+            hookTuringWrapper();
+            hookTuringRiskDetect();
+            hookTuringDID();
+        } else {
+            XposedEntry.log("[QQ950] security hooks OFF - skip TuringWrapper/TuringRiskDetect/TuringDID");
+        }
     }
 
     private static int countMethodsNamed(Class<?> clazz, String name) {

@@ -91,8 +91,9 @@ public class NetworkReportHook {
     public static void hook(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!HookConfig.ENABLE_NETWORK_INTERCEPT) return;
 
-        XposedEntry.log("Initializing Network Report Hook (blocked report commands="
-                + BLOCK_COMMANDS.length + ", args captured locally)");
+        XposedEntry.log("Initializing Network Report Hook (commands=" + BLOCK_COMMANDS.length
+                + ", reportBlock=" + (HookConfig.ENABLE_REPORT_BLOCK ? "ON" : "OFF")
+                + ", args captured locally)");
 
         // Hook 1: ChannelProxyExt.sendMessage (primary intercept point)
         hookChannelProxyExt(lpparam);
@@ -365,6 +366,7 @@ public class NetworkReportHook {
     }
 
     private static boolean shouldBlock(String command) {
+        if (!HookConfig.ENABLE_REPORT_BLOCK) return false;
         if (command == null) return false;
         String lc = command.toLowerCase(Locale.ROOT);
 

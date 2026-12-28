@@ -135,6 +135,9 @@ public final class StatusUi {
         section(root, "策略模式");
         modeSection(root);
 
+        section(root, "诊断开关（排查 w21 用）");
+        diagnosticSection(root);
+
         section(root, "设备指纹修改（Tablet 同款）");
         fingerprintSection(root);
 
@@ -403,6 +406,67 @@ public final class StatusUi {
         Context base = unwrapActivity(context);
         dialog.dismiss();
         show(base != null ? base : context);
+    }
+
+    private void diagnosticSection(LinearLayout root) {
+        boolean secActive = HookConfig.ENABLE_SECURITY_HOOKS;
+        boolean secSaved = HookConfig.readSavedSecurityHooks(context);
+        boolean rptActive = HookConfig.ENABLE_REPORT_BLOCK;
+        boolean rptSaved = HookConfig.readSavedReportBlock(context);
+
+        statusRow(root, "安全链路 Hook", "当前生效：" + (secActive ? "已开启" : "已关闭")
+                + "（FEKit / QQSecuritySign / QSec / Turing）");
+        if (secActive != secSaved) {
+            statusRow(root, "待生效（重启 QQ 后）", "安全链路 Hook：" + (secSaved ? "开启" : "关闭"));
+        }
+        LinearLayout secRow = new LinearLayout(context);
+        secRow.setOrientation(LinearLayout.HORIZONTAL);
+        secRow.setPadding(0, dp(4), 0, dp(2));
+        secRow.addView(smallButton("关闭安全链路 Hook", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(true, false); }
+        }));
+        secRow.addView(smallButton("开启安全链路 Hook", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(true, true); }
+        }));
+        root.addView(secRow);
+
+        statusRow(root, "上报拦截", "当前生效：" + (rptActive ? "已开启" : "已关闭")
+                + "（关闭后仅记录不拦截）");
+        if (rptActive != rptSaved) {
+            statusRow(root, "待生效（重启 QQ 后）", "上报拦截：" + (rptSaved ? "开启" : "关闭"));
+        }
+        LinearLayout rptRow = new LinearLayout(context);
+        rptRow.setOrientation(LinearLayout.HORIZONTAL);
+        rptRow.setPadding(0, dp(4), 0, dp(2));
+        rptRow.addView(smallButton("关闭上报拦截", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(false, false); }
+        }));
+        rptRow.addView(smallButton("开启上报拦截", new View.OnClickListener() {
+            @Override public void onClick(View v) { setDiagnosticSwitch(false, true); }
+        }));
+        root.addView(rptRow);
+
+        TextView hint = new TextView(context);
+        hint.setText("用于定位 SsoInfoSync w21：关闭安全链路 Hook 会跳过 FEKit/QQSecuritySign/QSec/Turing 相关 Java 与 Native Hook；关闭上报拦截后保留日志捕获但不丢包。修改后需强停并重启 QQ 生效。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setTextColor(Color.parseColor("#757575"));
+        hint.setPadding(0, dp(2), 0, dp(4));
+        hint.setLineSpacing(dp(2), 1f);
+        root.addView(hint);
+    }
+
+    private void setDiagnosticSwitch(boolean securityHooks, boolean enabled) {
+        boolean ok = securityHooks
+                ? HookConfig.saveSecurityHooks(context, enabled)
+                : HookConfig.saveReportBlock(context, enabled);
+        if (!ok) {
+            Toast.makeText(context, "保存诊断开关失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String label = securityHooks ? "安全链路 Hook" : "上报拦截";
+        Toast.makeText(context, label + "已" + (enabled ? "开启" : "关闭")
+                + "，请强停并重启 QQ 生效", Toast.LENGTH_LONG).show();
+        reopen();
     }
 
     private void fingerprintSection(LinearLayout root) {

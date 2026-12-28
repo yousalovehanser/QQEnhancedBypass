@@ -579,8 +579,8 @@ public final class ProtectionShieldHook {
     // ==================== QSec report blocks ====================
 
     private static void installReportShield(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!HookConfig.ENABLE_NETWORK_INTERCEPT) {
-            XposedEntry.log("[shield] network intercept off, skip QSec report blocks");
+        if (!HookConfig.ENABLE_NETWORK_INTERCEPT || !HookConfig.ENABLE_REPORT_BLOCK) {
+            XposedEntry.log("[shield] report block off, skip QSec report blocks");
             return;
         }
         ClassLoader cl = HookConfig.getClassLoader();

@@ -33,6 +33,8 @@ public class HookConfig {
     private static final String FINGERPRINT_FILE = "qeb_fingerprint_spoof.txt";
     private static final String FINGERPRINT_VALUES_FILE = "qeb_fingerprint_values.txt";
     private static final String MODEL_SPOOF_FILE = "qeb_model_spoof.txt";
+    private static final String SECURITY_HOOKS_FILE = "qeb_security_hooks.txt";
+    private static final String REPORT_BLOCK_FILE = "qeb_report_block.txt";
     // 1.0.37: hidden module / hidden package switch + custom list
     private static final String HIDE_PACKAGES_FILE = "qeb_hide_packages_enabled.txt";
     private static final String HIDDEN_PACKAGES_FILE = "qeb_hidden_packages.txt";
@@ -62,6 +64,8 @@ public class HookConfig {
     public static boolean ENABLE_DEBUG_BYPASS = true;
     public static boolean ENABLE_DEVICE_SPOOF = true;
     public static boolean ENABLE_NETWORK_INTERCEPT = true;
+    public static boolean ENABLE_SECURITY_HOOKS = true;      // Diagnostic switch: FEKit/QQSecuritySign/QSec/Turing hooks
+    public static boolean ENABLE_REPORT_BLOCK = true;        // Diagnostic switch: intercept telemetry/report commands
     public static boolean ENABLE_RUNTIME_BYPASS = true;
     public static boolean ENABLE_QQ950_PATCH = true;        // QQ 9.3.50 detection-point completion
     public static boolean ENABLE_QQ950_RISK_BLOCK = true;   // Tier 2: object-return risk blocks (NPE-caveat; disable if NPE appears)
@@ -149,6 +153,8 @@ public class HookConfig {
         applyMode();
         ENABLE_FINGERPRINT_SPOOF = readFlagFromFile(hostFile(lpparam, FINGERPRINT_FILE));
         ENABLE_MODEL_SPOOF = readFlagFromFile(hostFile(lpparam, MODEL_SPOOF_FILE));
+        ENABLE_SECURITY_HOOKS = readFlagDefaultTrue(hostFile(lpparam, SECURITY_HOOKS_FILE));
+        ENABLE_REPORT_BLOCK = readFlagDefaultTrue(hostFile(lpparam, REPORT_BLOCK_FILE));
         loadFingerprintValues(hostFingerprintValuesFile(lpparam));
     }
 
@@ -835,6 +841,24 @@ public class HookConfig {
     /** Persist model switch for the next QQ process start. */
     public static boolean saveModelSpoof(Context context, boolean enabled) {
         return writeFlag(contextFile(context, MODEL_SPOOF_FILE), enabled);
+    }
+
+    // ==================== 1.0.55: diagnostic switches (default ON) ====================
+
+    public static boolean readSavedSecurityHooks(Context context) {
+        return readFlagDefaultTrue(contextFile(context, SECURITY_HOOKS_FILE));
+    }
+
+    public static boolean saveSecurityHooks(Context context, boolean enabled) {
+        return writeFlag(contextFile(context, SECURITY_HOOKS_FILE), enabled);
+    }
+
+    public static boolean readSavedReportBlock(Context context) {
+        return readFlagDefaultTrue(contextFile(context, REPORT_BLOCK_FILE));
+    }
+
+    public static boolean saveReportBlock(Context context, boolean enabled) {
+        return writeFlag(contextFile(context, REPORT_BLOCK_FILE), enabled);
     }
 
     // ==================== 1.0.37: hidden module / hidden package ====================
