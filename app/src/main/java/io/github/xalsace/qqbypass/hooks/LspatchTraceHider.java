@@ -48,7 +48,12 @@ public final class LspatchTraceHider {
             "org.lspatch.",
             "org.matrix.vector.",
             "me.weishu.",
-            "io.github.xalsace.qqbypass."
+            "io.github.xalsace.qqbypass.",
+            "me.yxp.qfun.",
+            "top.qwish.",
+            "me.teble.xposed.",
+            "top.hookvip.",
+            "io.github.xalsace.qqeb."
     };
 
     private static final String[] SENSITIVE_RESOURCE_PREFIXES = {
@@ -440,6 +445,7 @@ public final class LspatchTraceHider {
         count += hookAllStackTraces();
         count += hookResourceProbe();
         count += hookClassLoaderToString();
+        count += hookLogStackTraceString();
         return count;
     }
 
@@ -638,21 +644,94 @@ public final class LspatchTraceHider {
         return 0;
     }
 
+    private static int hookLogStackTraceString() {
+        try {
+            for (Method m : android.util.Log.class.getDeclaredMethods()) {
+                if (!"getStackTraceString".equals(m.getName())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length != 1 || pt[0] != Throwable.class) continue;
+                if (m.getReturnType() != String.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        Object res = param.getResult();
+                        if (!(res instanceof String)) return;
+                        String raw = (String) res;
+                        String clean = sanitizeStackTraceText(raw);
+                        if (!raw.equals(clean)) {
+                            param.setResult(clean);
+                            logMemoryBlocked("Log.getStackTraceString filtered");
+                        }
+                    }
+                });
+                return 1;
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[shield] memory hook Log.getStackTraceString failed: " + t);
+        }
+        return 0;
+    }
+
+    private static String sanitizeStackTraceText(String raw) {
+        if (raw == null || raw.isEmpty()) return raw;
+        String[] lines = raw.split("\n", -1);
+        StringBuilder sb = new StringBuilder(raw.length());
+        int removed = 0;
+        for (String line : lines) {
+            if (isSensitiveStackLine(line)) {
+                removed++;
+                continue;
+            }
+            sb.append(line).append('\n');
+        }
+        if (removed == 0) return raw;
+        if (sb.length() > 0) sb.setLength(sb.length() - 1);
+        return sb.toString();
+    }
+
+    private static boolean isSensitiveStackLine(String line) {
+        if (line == null) return false;
+        String t = line.trim();
+        if (t.startsWith("at ")) t = t.substring(3);
+        else if (t.startsWith("Caused by:")) t = t.substring(9).trim();
+        int paren = t.indexOf('(');
+        if (paren > 0) t = t.substring(0, paren);
+        String[] parts = t.split("\\.");
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
+            if (containsNonAscii(part)) return true;
+        }
+        return isSensitiveClassName(t) || t.contains("Parasitics") || t.contains("ProxyInstrumentation");
+    }
+
     private static StackTraceElement[] filterForUntrusted(StackTraceElement[] arr, String where) {
         if (arr == null || arr.length == 0) return arr;
         int removed = 0;
         for (StackTraceElement e : arr) {
-            if (e != null && isSensitiveClassName(e.getClassName())) removed++;
+            if (e != null && isSensitiveStackClass(e.getClassName())) removed++;
         }
         if (removed == 0) return arr;
         StackTraceElement[] out = new StackTraceElement[arr.length - removed];
         int i = 0;
         for (StackTraceElement e : arr) {
-            if (e != null && isSensitiveClassName(e.getClassName())) continue;
+            if (e != null && isSensitiveStackClass(e.getClassName())) continue;
             out[i++] = e;
         }
         logMemoryBlocked(where + " removed=" + removed);
         return out;
+    }
+
+    private static boolean isSensitiveStackClass(String className) {
+        if (isSensitiveClassName(className)) return true;
+        return containsNonAscii(className);
+    }
+
+    private static boolean containsNonAscii(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0x7f) return true;
+        }
+        return false;
     }
 
     private static boolean isSensitiveClassName(String className) {
