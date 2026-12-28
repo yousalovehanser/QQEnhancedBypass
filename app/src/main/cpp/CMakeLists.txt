@@ -34,6 +34,7 @@ target_link_libraries(
     bytehook::bytehook
     log
     android
+    dl
 )
 
 # Compiler flags

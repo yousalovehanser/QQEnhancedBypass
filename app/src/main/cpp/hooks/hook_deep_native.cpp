@@ -3,6 +3,7 @@
 #include "../utils/diag.h"
 #include "hook_libturingxq.h"
 #include <link.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <string.h>
@@ -49,14 +50,9 @@ static uintptr_t find_lib_base(const char* name) {
     return ctx.base;
 }
 
-static bool patch_bytes(uintptr_t addr, const uint8_t* expected,
-                        const uint8_t* repl, size_t len, const char* tag) {
-    if (!addr || !expected || !repl || len == 0) return false;
-    if (memcmp((const void*)addr, expected, len) != 0) {
-        diag_record("deep", "%s layout mismatch @%p", tag, (void*)addr);
-        LOGE("deep patch layout mismatch: %s @%p", tag, (void*)addr);
-        return false;
-    }
+static bool patch_bytes_raw(uintptr_t addr, const uint8_t* repl,
+                            size_t len, const char* tag) {
+    if (!addr || !repl || len == 0) return false;
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) page = 4096;
     uintptr_t ps = addr & ~(uintptr_t)(page - 1);
@@ -74,28 +70,66 @@ static bool patch_bytes(uintptr_t addr, const uint8_t* expected,
     return true;
 }
 
+static bool patch_bytes(uintptr_t addr, const uint8_t* expected,
+                        const uint8_t* repl, size_t len, const char* tag) {
+    if (!addr || !expected || !repl || len == 0) return false;
+    if (memcmp((const void*)addr, expected, len) != 0) {
+        diag_record("deep", "%s layout mismatch @%p", tag, (void*)addr);
+        LOGE("deep patch layout mismatch: %s @%p", tag, (void*)addr);
+        return false;
+    }
+    return patch_bytes_raw(addr, repl, len, tag);
+}
+
 static void try_patch_msfboot(LibState& st) {
     if (st.patched || st.failed) return;
     uintptr_t base = find_lib_base(st.name);
     if (!base) return;
-    const uint8_t expected[8] = {0xff,0x83,0x02,0xd1, 0xfd,0x7b,0x04,0xa9};
     const uint8_t repl[8] = {
         0x20,0x00,0x80,0x52, // mov w0, #1
         0xc0,0x03,0x5f,0xd6  // ret
     };
-    if (patch_bytes(base + 0x25048, expected, repl, sizeof(repl),
-                    "msfbootV2 IsSignatureValid->true")) {
-        st.patched = true;
-    } else {
-        st.failed = true;
+    // 1) Resolve exported symbol directly (stable across QQ versions).
+    void* h = dlopen(st.name, RTLD_NOW | RTLD_NOLOAD);
+    if (!h) h = dlopen(st.name, RTLD_NOW);
+    void* sym = h ? dlsym(h, "_ZN12CMSFJavaUtil16IsSignatureValidEP7_JNIEnvP8_jobject") : nullptr;
+    if (sym) {
+        uintptr_t a = (uintptr_t)sym;
+        uint32_t first = 0;
+        memcpy(&first, (const void*)a, sizeof(first));
+        if (first == 0xd10283ffu) { // sub sp, sp, #0x20
+            if (patch_bytes_raw(a, repl, sizeof(repl),
+                    "msfbootV2 IsSignatureValid->true(dlsym)")) {
+                st.patched = true;
+                return;
+            }
+        }
     }
+    // 2) Version-specific offsets (9350: 0x25048, 9266: 0x135c4).
+    const uint8_t prologue[4] = {0xff,0x83,0x02,0xd1};
+    struct Cand { uintptr_t off; const char* tag; };
+    const Cand cands[] = {
+        {0x25048, "msfbootV2 IsSignatureValid->true(9350)"},
+        {0x135c4, "msfbootV2 IsSignatureValid->true(9266)"},
+    };
+    for (const Cand& c : cands) {
+        uintptr_t a = base + c.off;
+        if (memcmp((const void*)a, prologue, sizeof(prologue)) != 0) continue;
+        if (patch_bytes_raw(a, repl, sizeof(repl), c.tag)) {
+            st.patched = true;
+            return;
+        }
+    }
+    diag_record("deep", "msfbootV2 IsSignatureValid layout mismatch (dlsym+offsets)");
+    LOGE("deep patch layout mismatch: msfbootV2 IsSignatureValid (dlsym+offsets)");
+    st.failed = true;
 }
 
 static void try_patch_msfkernel(LibState& st) {
     if (st.patched || st.failed) return;
     uintptr_t base = find_lib_base(st.name);
     if (!base) return;
-    // 0x352d84: ldur w8,[x29,#-0x10]; mov w9,#1; cmp w8,#1; strb w9,[x19,#8]; b.eq 0x352e20
+    // 9.3.50 0x352d84: ldur w8,[x29,#-0x10]; mov w9,#1; cmp w8,#1; strb w9,[x19,#8]; b.eq 0x352e20
     const uint8_t expected[24] = {
         0x27,0xb2,0x10,0x94, 0xa8,0x03,0x5f,0xb8, 0x29,0x00,0x80,0x52,
         0x1f,0x05,0x00,0x71, 0x69,0x22,0x00,0x39, 0x40,0x04,0x00,0x54
@@ -105,12 +139,31 @@ static void try_patch_msfkernel(LibState& st) {
         0x1f,0x05,0x00,0x71, 0x69,0x22,0x00,0x39,
         0x22,0x00,0x00,0x14 // b 0x352e20 (unconditional valid branch)
     };
-    if (patch_bytes(base + 0x352d84, expected, repl, sizeof(repl),
-                    "MSFKernel HandleAppSignature->valid")) {
-        st.patched = true;
-    } else {
-        st.failed = true;
+    uintptr_t a9350 = base + 0x352d84;
+    if (memcmp((const void*)a9350, expected, sizeof(expected)) == 0) {
+        if (patch_bytes_raw(a9350, repl, sizeof(repl),
+                "MSFKernel HandleAppSignature->valid(9350)")) {
+            st.patched = true;
+            return;
+        }
     }
+    // 9.2.66 0x1dfcd4: ldr w8,[sp,#0x20]; cmp w8,#1; b.eq 0x1dfd64 -> unconditional valid branch
+    const uint8_t exp9266ctx[8] = {
+        0xe8,0x23,0x40,0xb9, 0x1f,0x05,0x00,0x71
+    };
+    uintptr_t a9266 = base + 0x1dfcdc;
+    if (memcmp((const void*)(a9266 - 8), exp9266ctx, sizeof(exp9266ctx)) == 0) {
+        const uint8_t expb[4] = {0x40,0x04,0x00,0x54};
+        const uint8_t repb[4] = {0x22,0x00,0x00,0x14};
+        if (patch_bytes(a9266, expb, repb, sizeof(repb),
+                "MSFKernel HandleAppSignature->valid(9266)")) {
+            st.patched = true;
+            return;
+        }
+    }
+    diag_record("deep", "MSFKernel HandleAppSignature layout mismatch (9350+9266 patterns)");
+    LOGE("deep patch layout mismatch: MSFKernel HandleAppSignature");
+    st.failed = true;
 }
 
 static void try_patch_turing(LibState& st) {
