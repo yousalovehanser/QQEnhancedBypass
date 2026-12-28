@@ -45,6 +45,7 @@ public final class LspatchTraceHider {
     private static final String[] FRAMEWORK_CLASS_PREFIXES = {
             "de.robv.android.xposed.",
             "org.lsposed.",
+            "org.lspatch.",
             "org.matrix.vector.",
             "me.weishu.",
             "io.github.xalsace.qqbypass."
@@ -53,6 +54,9 @@ public final class LspatchTraceHider {
     private static final String[] SENSITIVE_RESOURCE_PREFIXES = {
             "de/robv/android/xposed/",
             "org/lsposed/",
+            "org/lspatch/",
+            "lspatch/",
+            "assets/lspatch/",
             "org/matrix/vector/",
             "me/weishu/",
             "io/github/xalsace/qqbypass/"

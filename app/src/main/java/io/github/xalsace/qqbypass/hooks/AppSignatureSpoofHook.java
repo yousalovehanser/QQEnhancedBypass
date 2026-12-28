@@ -1,9 +1,16 @@
 package io.github.xalsace.qqbypass.hooks;
 
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageItemInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.os.Bundle;
 import android.util.Base64;
 
 import java.io.ByteArrayInputStream;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 
@@ -29,8 +36,10 @@ public final class AppSignatureSpoofHook {
 
     private static volatile android.content.pm.Signature[] officialSigs;
     private static volatile String hostPackage = "com.tencent.mobileqq";
+    private static final String OFFICIAL_APP_CLASS = "com.tencent.common.app.QFixApplicationImplProxy";
     private static volatile ClassLoader hostClassLoader;
     private static volatile boolean installed = false;
+    private static final java.util.concurrent.atomic.AtomicBoolean LOGGED_APPINFO = new java.util.concurrent.atomic.AtomicBoolean();
 
     private AppSignatureSpoofHook() {}
 
@@ -69,11 +78,76 @@ public final class AppSignatureSpoofHook {
         return pkg != null && pkg.equals(hostPackage);
     }
 
+    private static boolean isLspatchName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("lspatch") || lower.contains("lsposed") || lower.contains("org.lspatch");
+    }
+
+    private static void sanitizeMetaData(ApplicationInfo ai) {
+        if (ai == null) return;
+        try {
+            if (ai.className != null && isLspatchName(ai.className)) {
+                if (LOGGED_APPINFO.compareAndSet(false, true)) {
+                    XposedEntry.log("[sigspoof] sanitized ApplicationInfo.className: " + ai.className + " -> " + OFFICIAL_APP_CLASS);
+                }
+                ai.className = OFFICIAL_APP_CLASS;
+            }
+            Bundle md = ai.metaData;
+            if (md != null) {
+                java.util.ArrayList<String> keys = new java.util.ArrayList<>(md.keySet());
+                for (String k : keys) {
+                    if (isLspatchName(k)) {
+                        try { md.remove(k); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            XposedEntry.log("[sigspoof] sanitize ApplicationInfo failed: " + t);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends PackageItemInfo> T[] filterComponents(T[] arr) {
+        if (arr == null || arr.length == 0) return arr;
+        try {
+            java.util.ArrayList<T> kept = new java.util.ArrayList<>(arr.length);
+            boolean changed = false;
+            for (T c : arr) {
+                if (c == null) continue;
+                String n = c.getClass().getName();
+                if (isLspatchName(n)) { changed = true; continue; }
+                if (c.name != null && isLspatchName(c.name)) { changed = true; continue; }
+                kept.add(c);
+            }
+            if (!changed) return arr;
+            T[] out = (T[]) java.lang.reflect.Array.newInstance(
+                    arr.getClass().getComponentType(), kept.size());
+            return kept.toArray(out);
+        } catch (Throwable t) {
+            XposedEntry.log("[sigspoof] filter components failed: " + t);
+            return arr;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void applyToApplicationInfo(Object result) {
+        if (!(result instanceof ApplicationInfo)) return;
+        sanitizeMetaData((ApplicationInfo) result);
+    }
+
+    @SuppressWarnings("unchecked")
     private static void applyToPackageInfo(Object result) {
         try {
-            if (!(result instanceof android.content.pm.PackageInfo)) return;
-            android.content.pm.PackageInfo pi = (android.content.pm.PackageInfo) result;
+            if (!(result instanceof PackageInfo)) return;
+            PackageInfo pi = (PackageInfo) result;
             pi.signatures = officialSigs;
+            sanitizeMetaData(pi.applicationInfo);
+            if (pi.activities != null) pi.activities = filterComponents(pi.activities);
+            if (pi.services != null) pi.services = filterComponents(pi.services);
+            if (pi.receivers != null) pi.receivers = filterComponents(pi.receivers);
+            if (pi.providers != null) pi.providers = filterComponents(pi.providers);
+            if (pi.instrumentation != null) pi.instrumentation = filterComponents(pi.instrumentation);
         } catch (Throwable t) {
             XposedEntry.log("[sigspoof] apply PackageInfo failed: " + t);
         }
@@ -86,9 +160,13 @@ public final class AppSignatureSpoofHook {
             if (clazz == null) return 0;
             for (final Method m : clazz.getDeclaredMethods()) {
                 String name = m.getName();
-                if (!"getPackageInfo".equals(name)
-                        && !"getPackageInfoAsUser".equals(name)
-                        && !"getPackageInfoVersioned".equals(name)) continue;
+                boolean isPkg = "getPackageInfo".equals(name)
+                        || "getPackageInfoAsUser".equals(name)
+                        || "getPackageInfoVersioned".equals(name);
+                boolean isApp = "getApplicationInfo".equals(name)
+                        || "getApplicationInfoAsUser".equals(name);
+                if (!isPkg && !isApp) continue;
+                if (Modifier.isAbstract(m.getModifiers())) continue;
                 Class<?>[] pts = m.getParameterTypes();
                 if (pts.length < 1 || pts[0] != String.class) continue;
                 try {
@@ -100,7 +178,11 @@ public final class AppSignatureSpoofHook {
                             String pkg = (param.args != null && param.args.length > 0
                                     && param.args[0] instanceof String) ? (String) param.args[0] : null;
                             if (!isHost(pkg)) return;
-                            applyToPackageInfo(param.getResult());
+                            if (param.getResult() instanceof ApplicationInfo) {
+                                applyToApplicationInfo(param.getResult());
+                            } else {
+                                applyToPackageInfo(param.getResult());
+                            }
                         }
                     });
                     hooked++;
